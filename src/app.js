@@ -88,7 +88,8 @@ export function createApp(config = loadConfig()) {
 
   const clientIp = (req) => {
     if (config.trustProxy) {
-      const xf = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+      // The proxy appends the real client IP last; earlier entries can be forged by the client.
+      const xf = String(req.headers['x-forwarded-for'] || '').split(',').pop().trim();
       if (xf) return xf.slice(0, 64);
     }
     return req.socket.remoteAddress || '';
