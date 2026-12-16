@@ -72,6 +72,3 @@ public/              website, app, admin panel (plain HTML/CSS/JS modules)
 test/api.test.js     end-to-end tests: double booking, CSRF, roles, lockout, points
 deploy/              Caddy, nginx, systemd and backup cron
 ```
-# irisbarber
-# irisbarber
-# irisbarber
