@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { createApp } from '../src/app.js';
+import { createApp, loadConfig } from '../src/app.js';
 import { hashPassword } from '../src/security.js';
 import { shopNow, addDays } from '../src/time.js';
 
@@ -184,4 +184,19 @@ test('session cookie is HttpOnly and SameSite, logout ends it', async () => {
   c.csrf = (await c.call('GET', '/api/auth/me')).data.csrf;
   await c.call('POST', '/api/auth/logout');
   assert.equal((await c.call('GET', '/api/auth/me')).data.user, null);
+});
+
+test('origin check works behind a hosting proxy and still blocks other sites', async () => {
+  const cfg2 = { ...loadConfig({ PUBLIC_ORIGIN: 'irisbarber-production.up.railway.app', TRUST_PROXY: '1', DB_FILE: ':memory:', PUBLIC_DIR: 'public' }), rateFactor: 100 };
+  assert.equal(cfg2.origin, 'irisbarber-production.up.railway.app');
+  const app2 = createApp(cfg2);
+  await new Promise((r) => app2.server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${app2.server.address().port}/api/auth/register`;
+  const send = (origin, extra = {}) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin, Host: 'internal:3000', ...extra },
+    body: JSON.stringify({ name: 'Proxy Test', email: `p${Math.random()}@t.local`, phone: '9800000000', password: 'proxy-pass-123' }) });
+  try {
+    assert.equal((await send('https://irisbarber-production.up.railway.app')).status, 200, 'PUBLIC_ORIGIN without https:// still matches');
+    assert.equal((await send('https://shop.example.com', { 'X-Forwarded-Host': 'shop.example.com' })).status, 200, 'forwarded host matches');
+    assert.equal((await send('https://evil.example')).status, 403, 'other sites are refused');
+  } finally { app2.server.close(); app2.server.closeAllConnections?.(); }
 });

@@ -11,6 +11,13 @@ export const SESSION = {
   admin: { cookie: 'asid', absolute: 8 * HOUR, idle: 30 * MIN, roles: ['admin'] },
 };
 
+// Accepts "example.com", "https://example.com/" or a full URL, and returns its host ("example.com").
+function normalOrigin(v) {
+  v = String(v || '').trim();
+  if (!v || v.includes('<')) return '';
+  try { return new URL(/^https?:\/\//i.test(v) ? v : 'https://' + v).host.toLowerCase(); } catch { return ''; }
+}
+
 export function loadConfig(env = process.env) {
   const production = env.NODE_ENV === 'production';
   return {
@@ -20,7 +27,7 @@ export function loadConfig(env = process.env) {
     publicDir: path.resolve(env.PUBLIC_DIR || 'public'),
     secure: env.COOKIE_SECURE ? env.COOKIE_SECURE === '1' || env.COOKIE_SECURE === 'true' : production,
     trustProxy: env.TRUST_PROXY === '1' || env.TRUST_PROXY === 'true',
-    origin: env.PUBLIC_ORIGIN ? env.PUBLIC_ORIGIN.replace(/\/+$/, '') : '',
+    origin: normalOrigin(env.PUBLIC_ORIGIN),
     production,
   };
 }
@@ -98,9 +105,16 @@ export function createApp(config = loadConfig()) {
   // Cross-site requests are refused for anything that changes data.
   function sameOrigin(req) {
     const origin = req.headers.origin;
-    if (origin) {
-      if (config.origin) return origin === config.origin;
-      try { return new URL(origin).host === req.headers.host; } catch { return false; }
+    if (origin && origin !== 'null') {
+      let host;
+      try { host = new URL(origin).host.toLowerCase(); } catch { return false; }
+      // A browser cannot fake Origin or Host, so a match on any of these means the request came from this site.
+      const ok = new Set([config.origin, String(req.headers.host || '').toLowerCase()]);
+      if (config.trustProxy) for (const h of String(req.headers['x-forwarded-host'] || '').split(',')) ok.add(h.trim().toLowerCase());
+      ok.delete('');
+      if (ok.has(host)) return true;
+      console.warn(`Refused cross-site request from ${origin} (site address: ${[...ok].join(', ') || 'unknown'}). If this is your own site, set PUBLIC_ORIGIN=https://${host}`);
+      return false;
     }
     const site = req.headers['sec-fetch-site'];
     return !site || site === 'same-origin' || site === 'none';
