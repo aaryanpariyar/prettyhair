@@ -200,3 +200,45 @@ test('origin check works behind a hosting proxy and still blocks other sites', a
     assert.equal((await send('https://evil.example')).status, 403, 'other sites are refused');
   } finally { app2.server.close(); app2.server.closeAllConnections?.(); }
 });
+
+test('admin adds, edits, removes and restores barbers', async () => {
+  const a = client(); await a.login('admin@t.local', 'admin');
+  const owner = client(); await owner.login('owner@t.local');
+  assert.equal((await owner.call('POST', '/api/admin/barbers', { name: 'Nope' })).status, 401, 'owner cannot use admin routes');
+
+  // Add with a login, then edit.
+  const add = await a.call('POST', '/api/admin/barbers', { name: 'Kiran', bio: 'Fades', email: 'kiran@t.local', password: 'kiran-pass-123' });
+  assert.equal(add.status, 200);
+  const kid = add.data.id;
+  assert.equal((await a.call('PATCH', `/api/admin/barbers/${kid}`, { name: 'Kiran T', bio: 'Fades and beards', active: true, sort: 0 })).status, 200);
+  let pub = (await client().call('GET', '/api/public/shop')).data;
+  assert.ok(pub.barbers.some((b) => b.name === 'Kiran T'));
+
+  // A customer books Kiran; removing needs explicit consent to cancel it.
+  const c = client(); await c.register('kiran-cust@t.local');
+  const bk = await c.call('POST', '/api/bookings', { barberId: kid, serviceId: 1, date: tomorrow(), start: 600 });
+  assert.equal(bk.status, 200);
+  assert.equal((await a.call('POST', `/api/admin/barbers/${kid}/remove`, {})).status, 409);
+  const rm = await a.call('POST', `/api/admin/barbers/${kid}/remove`, { cancelUpcoming: true, disableLogin: true });
+  assert.equal(rm.status, 200);
+  assert.equal(rm.data.cancelled, 1);
+  assert.equal(rm.data.deleted, false, 'kept because it has booking history');
+  assert.equal(app.db.prepare('SELECT status FROM bookings WHERE id = ?').get(bk.data.booking.id).status, 'cancelled');
+  assert.ok((await c.call('GET', '/api/notes')).data.items.some((n) => n.title === 'Your booking was cancelled'), 'customer told');
+  assert.equal((await client().login('kiran@t.local')).status, 401, 'login disabled');
+  pub = (await client().call('GET', '/api/public/shop')).data;
+  assert.ok(!pub.barbers.some((b) => b.id === kid), 'gone from the website');
+  assert.ok(!(await owner.call('GET', '/api/owner/catalog')).data.barbers.some((b) => b.id === kid), 'gone from the owner list');
+  assert.equal((await c.call('POST', '/api/bookings', { barberId: kid, serviceId: 1, date: tomorrow(), start: 660 })).status, 404);
+
+  // Restore comes back on leave; history still points at the right name.
+  assert.equal((await a.call('POST', `/api/admin/barbers/${kid}/restore`)).status, 200);
+  const row = (await a.call('GET', '/api/admin/barbers')).data.barbers.find((b) => b.id === kid);
+  assert.equal(row.removed, 0); assert.equal(row.active, 0);
+
+  // A barber with no history is deleted outright.
+  const temp = await a.call('POST', '/api/admin/barbers', { name: 'Temp' });
+  const rm2 = await a.call('POST', `/api/admin/barbers/${temp.data.id}/remove`, {});
+  assert.equal(rm2.data.deleted, true);
+  assert.equal(app.db.prepare('SELECT 1 FROM barbers WHERE id = ?').get(temp.data.id), undefined);
+});

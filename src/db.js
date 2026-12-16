@@ -173,6 +173,7 @@ function migrate(db) {
   add('users', 'reminders', 'INTEGER NOT NULL DEFAULT 1');
   add('users', 'email_notes', 'INTEGER NOT NULL DEFAULT 1');
   add('shop', 'remind_days', 'INTEGER NOT NULL DEFAULT 20');
+  add('barbers', 'removed', 'INTEGER NOT NULL DEFAULT 0');
   db.exec(`
     CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS push_subs (

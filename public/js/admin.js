@@ -93,7 +93,7 @@ async function userDialog(u) {
   const isNew = !u;
   u ??= { role: 'customer', active: 1, name: '', email: '', phone: '' };
   const { barbers } = await api('GET', '/api/admin/barbers');
-  const free = barbers.filter((b) => !b.userId || b.userId === u.id);
+  const free = barbers.filter((b) => !b.removed && (!b.userId || b.userId === u.id));
   openDialog(`<form class="stack" id="fUser"><h2>${isNew ? 'Add user' : 'Edit user'}</h2>
     <label class="field">Name<input name="name" required maxlength="60" value="${esc(u.name)}"></label>
     <div class="two"><label class="field">Email<input name="email" type="email" required maxlength="254" value="${esc(u.email)}"></label>
@@ -138,6 +138,73 @@ function pwDialog(u) {
     e.preventDefault();
     busy(f.querySelector('button.go'), async () => { await api('POST', `/api/admin/users/${u.id}/password`, formData(f)); closeDialog(); toast('Password reset. Share it with them privately.'); await listUsers(); })
       .catch((x) => { f.querySelector('.err').textContent = x.message; });
+  });
+}
+
+// ---------- barbers ----------
+let barberList = [];
+VIEWS.barbers = async () => {
+  ({ barbers: barberList } = await api('GET', '/api/admin/barbers'));
+  const live = barberList.filter((b) => !b.removed), gone = barberList.filter((b) => b.removed);
+  const status = (b) => b.removed ? '<span class="tag">Removed</span>' : b.active ? '<span class="tag ok">Taking bookings</span>' : '<span class="tag warn">On leave</span>';
+  const login = (b) => b.login ? `${esc(b.login)}${b.loginActive ? '' : ' <span class="tag bad">disabled</span>'}` : '<span class="dim">No login</span>';
+  const row = (b) => `<tr><td><strong>${esc(b.name)}</strong><br><span class="small mute">${esc(b.bio || '')}</span></td><td class="small">${login(b)}</td><td>${status(b)}</td>
+    <td class="num">${b.upcoming}</td><td class="num">${b.done}</td>
+    <td><div class="acts">${b.removed ? `<button class="btn ghost sm" data-act="restoreBarber" data-id="${b.id}">Restore</button>`
+      : `<button class="btn ghost sm" data-act="editBarber" data-id="${b.id}">Edit</button><button class="btn danger sm" data-act="removeBarber" data-id="${b.id}">Remove</button>`}</div></td></tr>`;
+  paint(`<div class="h-row"><h1>Barbers</h1><button class="btn go" data-act="newBarber">Add barber</button></div>
+    <p class="mute">Barbers marked “On leave” stay on the team but can't be booked. Removing takes them off the site for good; their past visits stay in the records.</p>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Barber</th><th>Login</th><th>Status</th><th>Upcoming</th><th>Done</th><th></th></tr></thead>
+    <tbody>${live.map(row).join('') || '<tr><td colspan="6" class="mute center">No barbers yet.</td></tr>'}</tbody></table></div>
+    ${gone.length ? `<h2 class="section">Removed</h2><div class="tbl-wrap"><table class="tbl"><tbody>${gone.map(row).join('')}</tbody></table></div>` : ''}`);
+};
+
+function barberDialog(b) {
+  const isNew = !b;
+  b ??= { name: '', bio: '', active: 1, sort: '' };
+  openDialog(`<form class="stack" id="fBarber"><h2>${isNew ? 'Add barber' : `Edit ${esc(b.name)}`}</h2>
+    <label class="field">Name<input name="name" required maxlength="40" value="${esc(b.name)}"></label>
+    <label class="field">Short bio <span class="hint">shown on the website</span><input name="bio" maxlength="160" value="${esc(b.bio)}"></label>
+    ${isNew ? '' : `<label class="field">Order on the website <span class="hint">lower comes first</span><input name="sort" type="number" min="0" max="999" value="${b.sort}"></label>`}
+    <label class="check"><input type="checkbox" name="active" ${b.active ? 'checked' : ''}> Taking bookings</label>
+    ${b.login ? `<p class="small mute">Signs in as ${esc(b.login)}. Reset their password under Users.</p>`
+      : `<fieldset class="stack card"><legend class="small mute">Optional: a login so they see their own day and get booking alerts</legend>
+        <label class="field">Login email<input name="email" type="email" maxlength="254" autocomplete="off"></label>
+        <label class="field">Temporary password <span class="hint">10+ characters, letters and numbers. They change it on first sign-in.</span><input name="password" type="text" minlength="10" maxlength="200" autocomplete="off"></label></fieldset>`}
+    <p class="err" role="alert"></p>
+    <div class="row"><button class="btn go">Save</button><button type="button" class="btn ghost" data-close>Cancel</button></div></form>`);
+  const f = $('#fBarber');
+  f.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const d = formData(f);
+    if (!d.email) { delete d.email; delete d.password; }
+    busy(f.querySelector('button.go'), async () => {
+      const r = isNew ? await api('POST', '/api/admin/barbers', d) : await api('PATCH', `/api/admin/barbers/${b.id}`, d);
+      closeDialog();
+      toast(!isNew && !d.active && r.upcoming ? `Saved. ${plural(r.upcoming, 'upcoming booking')} with ${d.name} still stand.` : 'Saved.');
+      await VIEWS.barbers();
+    }).catch((x) => { f.querySelector('.err').textContent = x.message; });
+  });
+}
+
+function removeBarberDialog(b) {
+  openDialog(`<form class="stack" id="fRemove"><h2>Remove ${esc(b.name)}?</h2>
+    <p class="mute">${esc(b.name)} disappears from the website and the booking screen. ${b.done ? 'Their past visits stay in the records.' : 'They have no past visits, so they are deleted completely.'}</p>
+    ${b.upcoming ? `<label class="check"><input type="checkbox" name="cancelUpcoming" required> Cancel their ${plural(b.upcoming, 'upcoming booking')} and let the customers know</label>` : ''}
+    ${b.login ? `<label class="check"><input type="checkbox" name="disableLogin" checked> Disable their login (${esc(b.login)})</label>` : ''}
+    <p class="err" role="alert"></p>
+    <div class="row"><button class="btn danger">Remove</button><button type="button" class="btn ghost" data-close>Keep</button></div></form>`);
+  const f = $('#fRemove');
+  f.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const d = formData(f);
+    if (b.upcoming && !d.cancelUpcoming) { f.querySelector('.err').textContent = 'Tick the box to cancel their upcoming bookings, or move them to another barber first.'; return; }
+    busy(f.querySelector('button.danger'), async () => {
+      const r = await api('POST', `/api/admin/barbers/${b.id}/remove`, d);
+      closeDialog();
+      toast(`${b.name} removed${r.cancelled ? `, ${plural(r.cancelled, 'booking')} cancelled and customers told` : ''}.`);
+      await VIEWS.barbers();
+    }).catch((x) => { f.querySelector('.err').textContent = x.message; });
   });
 }
 
@@ -198,6 +265,10 @@ V().addEventListener('click', async (e) => {
   const id = Number(t.dataset.id), u = users.find((x) => x.id === id);
   try {
     switch (t.dataset.act) {
+      case 'newBarber': barberDialog(null); break;
+      case 'editBarber': barberDialog(barberList.find((b) => b.id === id)); break;
+      case 'removeBarber': removeBarberDialog(barberList.find((b) => b.id === id)); break;
+      case 'restoreBarber': await api('POST', `/api/admin/barbers/${id}/restore`); toast('Restored as “On leave”. Edit them to start taking bookings again.'); await VIEWS.barbers(); break;
       case 'newUser': await userDialog(null); break;
       case 'editUser': await userDialog(u); break;
       case 'pwUser': pwDialog(u); break;
@@ -224,5 +295,6 @@ function forcePw() {
   $('#adminWho').textContent = me.email;
   $('#logout').addEventListener('click', async () => { try { await api('POST', '/api/admin/logout'); } finally { location.reload(); } });
   go(location.hash.slice(1) || 'overview');
+  addEventListener('hashchange', () => { const v = location.hash.slice(1); if (v && v !== view) go(v); });
   if (me.mustChange) forcePw();
 })();

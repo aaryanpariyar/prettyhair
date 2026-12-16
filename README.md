@@ -9,7 +9,7 @@ One small Node.js server with **no third-party packages**: it uses Node's built-
 | `/app` | Customer | Book (barber → service → day → time), visits, loyalty card and rewards, profile |
 | `/app` | Barber | Their own day: appointments, mark done or no-show, block times |
 | `/app` | Owner | Desk for all chairs, customers and points, reward requests, barbers, menu, rewards, shop hours |
-| `/admin` | Admin | A separate sign-in. Users and roles, password resets, all bookings, shop settings, audit log, backups |
+| `/admin` | Admin | A separate sign-in. Users and roles, password resets, barbers (add, edit, remove, restore), all bookings, shop settings, audit log, backups |
 
 Taken slots show as **Booked** to everyone, live: other people's pages update within a second, with no reload. Nobody but staff ever sees who booked.
 

@@ -531,7 +531,7 @@ export function registerRoutes(app) {
 
   r.add('GET', '/api/owner/catalog', OWNER, () => ({
     shop: shop(),
-    barbers: q(`SELECT b.*, u.email AS login FROM barbers b LEFT JOIN users u ON u.id = b.user_id ORDER BY b.active DESC, b.sort, b.id`).all(),
+    barbers: q(`SELECT b.*, u.email AS login FROM barbers b LEFT JOIN users u ON u.id = b.user_id WHERE b.removed = 0 ORDER BY b.active DESC, b.sort, b.id`).all(),
     services: q('SELECT * FROM services ORDER BY active DESC, sort, id').all(),
     rewards: q('SELECT * FROM rewards ORDER BY active DESC, cost').all(),
   }));
@@ -547,32 +547,77 @@ export function registerRoutes(app) {
     return id;
   }
 
-  r.add('POST', '/api/owner/barbers', OWNER, async (ctx) => {
+  // ---------- barber profiles: shared by the owner's Shop tab and the admin panel ----------
+  const upcomingFor = (barberId) => {
+    const now = shopNow(shop().tz);
+    return q("SELECT * FROM bookings WHERE barber_id = ? AND status = 'booked' AND (date > ? OR (date = ? AND start_min > ?)) ORDER BY date, start_min").all(barberId, now.date, now.date, now.min);
+  };
+  const barberRow = (id) => {
+    const b = q('SELECT * FROM barbers WHERE id = ?').get(int(id, 'Barber', { min: 1 }));
+    if (!b) throw notFound('Barber not found.');
+    return b;
+  };
+
+  async function createBarber(ctx) {
     const name = str(ctx.body.name, 'Name', { max: 40 }), bio = str(ctx.body.bio, 'Bio', { max: 160, required: false });
+    const active = ctx.body.active !== undefined ? (bool(ctx.body.active) ? 1 : 0) : 1;
     const uid = ctx.body.email ? await makeLogin(ctx, 'barber', name, ctx.body.email, ctx.body.password) : null;
     const sort = q('SELECT COALESCE(MAX(sort), 0) + 1 AS n FROM barbers').get().n;
-    const id = Number(q('INSERT INTO barbers (user_id, name, bio, sort) VALUES (?, ?, ?, ?)').run(uid, name, bio, sort).lastInsertRowid);
-    audit(ctx, 'barber.created', `#${id} ${name}`);
+    const id = Number(q('INSERT INTO barbers (user_id, name, bio, active, sort) VALUES (?, ?, ?, ?, ?)').run(uid, name, bio, active, sort).lastInsertRowid);
+    audit(ctx, 'barber.created', `#${id} ${name}${uid ? ' with login' : ''}`);
     events.emit('shop', {});
     return { id };
-  });
+  }
 
-  r.add('PATCH', '/api/owner/barbers/:id', OWNER, async (ctx) => {
-    const b = q('SELECT * FROM barbers WHERE id = ?').get(int(ctx.params.id, 'Barber', { min: 1 }));
-    if (!b) throw notFound();
+  async function updateBarber(ctx) {
+    const b = barberRow(ctx.params.id);
+    if (b.removed) throw conflict('This barber was removed. Restore them first.');
     const name = ctx.body.name !== undefined ? str(ctx.body.name, 'Name', { max: 40 }) : b.name;
     const bio = ctx.body.bio !== undefined ? str(ctx.body.bio, 'Bio', { max: 160, required: false }) : b.bio;
     const active = ctx.body.active !== undefined ? (bool(ctx.body.active) ? 1 : 0) : b.active;
+    const sort = ctx.body.sort !== undefined && ctx.body.sort !== '' ? int(ctx.body.sort, 'Order', { min: 0, max: 999 }) : b.sort;
     let uid = b.user_id;
     if (ctx.body.email && !uid) uid = await makeLogin(ctx, 'barber', name, ctx.body.email, ctx.body.password);
-    q('UPDATE barbers SET name = ?, bio = ?, active = ?, user_id = ? WHERE id = ?').run(name, bio, active, uid, b.id);
+    q('UPDATE barbers SET name = ?, bio = ?, active = ?, sort = ?, user_id = ? WHERE id = ?').run(name, bio, active, sort, uid, b.id);
     if (uid) q('UPDATE users SET name = ? WHERE id = ?').run(name, uid);
-    const s = shop(), now = shopNow(s.tz);
-    const upcoming = q("SELECT COUNT(*) AS n FROM bookings WHERE barber_id = ? AND status = 'booked' AND (date > ? OR (date = ? AND start_min > ?))").get(b.id, now.date, now.date, now.min).n;
     audit(ctx, 'barber.updated', `#${b.id} ${name} active=${active}`);
     events.emit('shop', {});
-    return { ok: true, upcoming };
-  });
+    return { ok: true, upcoming: upcomingFor(b.id).length };
+  }
+
+  // Removing keeps history: a barber with past bookings is archived, one with none is deleted outright.
+  function removeBarber(ctx) {
+    const b = barberRow(ctx.params.id);
+    if (b.removed) return { ok: true };
+    const upcoming = upcomingFor(b.id);
+    if (upcoming.length && !bool(ctx.body.cancelUpcoming)) throw conflict(`${b.name} has ${upcoming.length} upcoming booking(s). Cancel them first, or confirm that they should be cancelled.`);
+    const disableLogin = ctx.body.disableLogin === undefined ? true : bool(ctx.body.disableLogin);
+    const history = q('SELECT COUNT(*) AS n FROM bookings WHERE barber_id = ?').get(b.id).n;
+    let deleted = false;
+    tx(db, () => {
+      for (const x of upcoming) { q("UPDATE bookings SET status = 'cancelled', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(x.id); q('DELETE FROM slots WHERE booking_id = ?').run(x.id); }
+      q('DELETE FROM slots WHERE barber_id = ?').run(b.id);
+      q('DELETE FROM blocks WHERE barber_id = ?').run(b.id);
+      if (b.user_id && disableLogin) { q('UPDATE users SET active = 0 WHERE id = ?').run(b.user_id); q('DELETE FROM sessions WHERE user_id = ?').run(b.user_id); }
+      if (!history) { q('DELETE FROM barbers WHERE id = ?').run(b.id); deleted = true; }
+      else q('UPDATE barbers SET removed = 1, active = 0, user_id = CASE WHEN ? THEN NULL ELSE user_id END WHERE id = ?').run(disableLogin ? 1 : 0, b.id);
+    });
+    for (const x of upcoming) { slotsChanged(b.id, x.date); fire(() => notifier.bookingEvent('cancelled', x, { by: ctx.user.id })); }
+    audit(ctx, 'barber.removed', `#${b.id} ${b.name} cancelled=${upcoming.length}${deleted ? ' deleted' : ' archived'}${b.user_id && disableLogin ? ' login disabled' : ''}`);
+    events.emit('shop', {});
+    return { ok: true, cancelled: upcoming.length, deleted };
+  }
+
+  function restoreBarber(ctx) {
+    const b = barberRow(ctx.params.id);
+    q('UPDATE barbers SET removed = 0, active = 0 WHERE id = ?').run(b.id);
+    audit(ctx, 'barber.restored', `#${b.id} ${b.name}`);
+    events.emit('shop', {});
+    return { ok: true };
+  }
+
+  r.add('POST', '/api/owner/barbers', OWNER, createBarber);
+  r.add('PATCH', '/api/owner/barbers/:id', OWNER, updateBarber);
 
   const svcFields = (body, cur = {}) => ({
     name: body.name !== undefined ? str(body.name, 'Service name', { max: 60 }) : cur.name,
@@ -735,6 +780,7 @@ export function registerRoutes(app) {
       const b = q('SELECT * FROM barbers WHERE id = ?').get(int(barberId, 'Barber', { min: 1 }));
       if (!b) throw notFound('Barber not found.');
       if (b.user_id) throw conflict('That barber already has a login.');
+      if (b.removed) throw conflict('That barber was removed. Restore them first.');
       q('UPDATE barbers SET user_id = ? WHERE id = ?').run(uid, b.id);
     } else {
       const sort = q('SELECT COALESCE(MAX(sort), 0) + 1 AS n FROM barbers').get().n;
@@ -743,9 +789,19 @@ export function registerRoutes(app) {
     events.emit('shop', {});
   }
 
-  r.add('GET', '/api/admin/barbers', ADMIN, () => ({
-    barbers: q('SELECT b.id, b.name, b.active, b.user_id AS userId, u.email AS login FROM barbers b LEFT JOIN users u ON u.id = b.user_id ORDER BY b.sort, b.id').all(),
-  }));
+  r.add('GET', '/api/admin/barbers', ADMIN, () => {
+    const now = shopNow(shop().tz);
+    return {
+      barbers: q(`SELECT b.id, b.name, b.bio, b.active, b.removed, b.sort, b.user_id AS userId, u.email AS login, u.active AS loginActive,
+          (SELECT COUNT(*) FROM bookings x WHERE x.barber_id = b.id AND x.status = 'booked' AND (x.date > ? OR (x.date = ? AND x.start_min > ?))) AS upcoming,
+          (SELECT COUNT(*) FROM bookings x WHERE x.barber_id = b.id AND x.status = 'completed') AS done
+        FROM barbers b LEFT JOIN users u ON u.id = b.user_id ORDER BY b.removed, b.sort, b.id`).all(now.date, now.date, now.min),
+    };
+  });
+  r.add('POST', '/api/admin/barbers', ADMIN, createBarber);
+  r.add('PATCH', '/api/admin/barbers/:id', ADMIN, updateBarber);
+  r.add('POST', '/api/admin/barbers/:id/remove', ADMIN, removeBarber);
+  r.add('POST', '/api/admin/barbers/:id/restore', ADMIN, restoreBarber);
 
   r.add('PATCH', '/api/admin/users/:id', ADMIN, (ctx) => {
     const u = q('SELECT * FROM users WHERE id = ?').get(int(ctx.params.id, 'User', { min: 1 }));
