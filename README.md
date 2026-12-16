@@ -49,6 +49,23 @@ The site is an installable web app (PWA), so no app store is needed. Visitors ta
 
 Installing only works over **HTTPS** (or on `localhost`). Testing from a phone against `http://192.168.x.x` shows the steps but won't install. The service worker (`public/sw.js`) caches only the app shell for offline start-up. It never caches `/api` or `/admin`, so personal data and slot availability always come live from the server. After changing files in `public/`, bump `CACHE` in `sw.js`. Regenerate the PNG icons with `npm run icons`.
 
+## Notifications
+
+Every signed-in user has a **bell** in the app with their notifications. On top of that:
+
+- **Phone notifications** (free, no setup): each person taps **Profile → Turn on notifications**, and barbers also see a prompt on their desk. This works on Android and desktop. On iPhone it works once the app is added to the Home Screen (iOS 16.4 or newer).
+- **Email** (optional): set `RESEND_API_KEY` and `MAIL_FROM` (see `.env.example`). People can switch email off in their profile.
+
+| Who | When |
+|---|---|
+| Barber (and owner) | A customer books or cancels with them |
+| Barber | Morning summary of the day's cuts, an hour before opening |
+| Barber | 15 minutes before each cut |
+| Customer | The shop cancels their booking |
+| Customer | A funny "time for a fresh cut" nudge 20 days after their last visit, sent once per visit, between 10:00 and 19:00, and only if nothing is booked. The day count is under Shop settings (0 turns it off). Customers can opt out in Profile or with the link in the email. |
+
+Barbers only get notifications once their barber profile has a login (Shop → Barbers → Edit, or Admin → Users).
+
 ## Security
 
 - **Passwords**: scrypt (N=2^15) with a random salt per user. A login with an unknown email takes as long as a wrong password. At least 10 characters with letters and numbers.

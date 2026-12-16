@@ -4,6 +4,7 @@ import {
 } from './ui.js';
 import { shopForm, readShopForm } from './shopform.js';
 import { setupInstall } from './install.js';
+import { pushState, enablePush, disablePush, syncPush, forgetDevice } from './push.js';
 
 const SVG = {
   book: '<path d="M8 16 17 3M16 16 7 3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="18" r="3"/>',
@@ -266,6 +267,12 @@ VIEWS.profile = async () => {
   paint(`
     <div class="h-row"><h1>Profile</h1></div>
     <div class="grid2">
+      <div class="card stack" id="notesCard"><h2>Notifications</h2>
+        <p class="mute">${me.role === 'customer' ? 'Booking updates, and the odd reminder that your hair needs help.' : 'A ping for every new booking and cancellation, a morning summary of your cuts, and a heads-up 15 minutes before each one.'}</p>
+        <div id="pushBox"></div>
+        <label class="check" id="emailRow" hidden><input type="checkbox" id="prefEmail" ${me.emailNotes ? 'checked' : ''}> Email me as well (${esc(me.email)})</label>
+        ${me.role === 'customer' ? `<label class="check"><input type="checkbox" id="prefRem" ${me.reminders ? 'checked' : ''}> Funny “time for a cut” reminders ${pub.shop.remindDays ? `${pub.shop.remindDays} days after a visit` : ''}</label>` : ''}
+      </div>
       <form class="card stack" id="fProfile"><h2>Your details</h2>
         <label class="field">Name<input name="name" required maxlength="60" value="${esc(me.name)}" autocomplete="name"></label>
         <label class="field">Phone<input name="phone" type="tel" maxlength="20" value="${esc(me.phone)}" autocomplete="tel" ${me.role === 'customer' ? 'required' : ''}></label>
@@ -280,6 +287,11 @@ VIEWS.profile = async () => {
         <label class="field">Confirm with your password<input name="password" type="password" required autocomplete="current-password"></label>
         <button class="btn danger">Delete my account</button></form>` : ''}
     </div>`);
+  renderPushBox();
+  api('GET', '/api/push/key').then((k) => { if (k.email && $('#emailRow')) $('#emailRow').hidden = false; }).catch(() => {});
+  const savePref = (k) => async (e) => { try { ({ user: me } = await api('PATCH', '/api/auth/prefs', { [k]: e.target.checked })); toast('Saved.'); } catch (x) { e.target.checked = !e.target.checked; fail(x); } };
+  $('#prefEmail').addEventListener('change', savePref('emailNotes'));
+  $('#prefRem')?.addEventListener('change', savePref('reminders'));
   $('#fProfile').addEventListener('submit', (e) => { e.preventDefault(); const f = e.target; busy(f.querySelector('button'), async () => { const { user } = await api('PATCH', '/api/auth/profile', formData(f)); me = user; header(); toast('Saved.'); }).catch(fail); });
   $('#fPw').addEventListener('submit', (e) => { e.preventDefault(); const f = e.target; busy(f.querySelector('button'), async () => { await api('POST', '/api/auth/password', formData(f)); f.reset(); toast('Password changed.'); }).catch(fail); });
   $('#fDel')?.addEventListener('submit', async (e) => {
@@ -348,12 +360,20 @@ VIEWS.desk = async () => {
       <div class="fig"><b>${ov.today}</b><span>still to come today</span></div><div class="fig"><b>${ov.upcoming}</b><span>upcoming in total</span></div>
       <div class="fig ${ov.awaiting ? 'hot' : ''}"><b>${ov.awaiting}</b><span>awaiting check-off</span></div><div class="fig"><b>${ov.customers}</b><span>customers</span></div>
       <div class="fig"><b class="num">${esc(money(ov.revenue, cur()))}</b><span>done this month</span></div><div class="fig ${ov.requests ? 'hot' : ''}"><b>${ov.requests}</b><span>reward requests</span></div></div>` : ''}
+    <div id="pushNudge"></div>
     <p class="mute small">${plural(live.filter((b) => b.status === 'booked').length, 'booking')} open. Tap a free time to block it for a walk-in or a break. New online bookings show up here by themselves.</p>
     ${d.closed ? '<p class="tag warn">The shop is closed on this day.</p>' : ''}
     ${outside.length ? `<div class="section"><h2>Outside current hours</h2><div class="lane">${outside.map((b) => appt(b).replace(/data-r="[^"]*"/, '')).join('')}</div></div>` : ''}
     <div class="board section">${d.barbers.map((br) => `<div class="col"><div class="col-h"><span class="av">${esc(initials(br.name))}</span><h3>${esc(br.name)}</h3></div><div class="lane">${lane(br)}</div></div>`).join('') || empty('No active barbers. Add one under Shop.')}</div>
     ${off.length ? `<div class="section"><h2>Cancelled and no-shows</h2><div class="list cancelled-list">${off.map((b) => `<div class="item"><span class="grow"><strong>${esc(b.time)}</strong> ${esc(b.customer.name)} · ${esc(b.service)} with ${esc(b.barber)}</span>${statusTag(b)}</div>`).join('')}</div></div>` : ''}`);
   for (const el of $$('[data-r]', V())) { const r = Number(el.dataset.r); if (r > 0) el.style.gridRow = `${r} / span ${el.dataset.span}`; }
+  pushState().then((st) => {
+    const box = $('#pushNudge');
+    if (!box || (st !== 'off' && st !== 'ios-install') || sessionStorage.getItem('nudged')) return;
+    box.innerHTML = `<div class="nudge"><span class="grow"><strong>Get booking alerts on your phone</strong><br><span class="small mute">${st === 'ios-install' ? 'On iPhone, add the app to your Home Screen first (Share → Add to Home Screen), then open it from there.' : 'New bookings, cancellations and a heads-up before each cut.'}</span></span>${st === 'off' ? '<button class="btn go sm" id="nudgeOn">Turn on</button>' : ''}<button class="iconbtn" id="nudgeX" aria-label="Dismiss">×</button></div>`;
+    $('#nudgeX').onclick = () => { sessionStorage.setItem('nudged', 1); box.innerHTML = ''; };
+    $('#nudgeOn')?.addEventListener('click', (e) => busy(e.target, async () => { await enablePush(); box.innerHTML = ''; toast('Done. You will get a ping for new bookings.'); }).catch(fail));
+  }).catch(() => {});
   $('#dpick').addEventListener('change', (e) => { if (e.target.value) { deskDate = e.target.value; VIEWS.desk().catch(fail); } });
 };
 
@@ -531,6 +551,46 @@ function live() {
   es.onopen = () => { const tag = $('#liveTag'); if (tag) tag.textContent = '● Live'; };
 }
 
+// ======================= notifications =======================
+async function renderPushBox() {
+  const box = $('#pushBox');
+  if (!box) return;
+  const st = await pushState().catch(() => 'unsupported');
+  const text = {
+    on: '<span class="tag ok">On for this device</span>',
+    off: '<span class="tag">Off on this device</span>',
+    denied: '<span class="tag bad">Blocked</span> <span class="small mute">Allow notifications for this site in your phone or browser settings, then reload.</span>',
+    'ios-install': '<span class="tag warn">One step first</span> <span class="small mute">On iPhone, notifications work once the app is on your Home Screen: tap Share → Add to Home Screen, then open Iris Salon from there.</span>',
+    unsupported: '<span class="tag">Not available</span> <span class="small mute">This browser can\'t show notifications. You will still see them under the bell.</span>',
+  }[st];
+  box.innerHTML = `<p class="row">${text}</p><div class="row">${st === 'off' ? '<button class="btn go" id="pushOn">Turn on notifications</button>' : ''}${st === 'on' ? '<button class="btn ghost" id="pushTest">Send me a test</button><button class="btn ghost sm" id="pushOff">Turn off</button>' : ''}</div>`;
+  $('#pushOn')?.addEventListener('click', (e) => busy(e.target, async () => { await enablePush(); toast('Notifications are on.'); }).then(renderPushBox).catch(fail));
+  $('#pushOff')?.addEventListener('click', (e) => busy(e.target, disablePush).then(renderPushBox).catch(fail));
+  $('#pushTest')?.addEventListener('click', (e) => busy(e.target, async () => { await api('POST', '/api/push/test'); toast('Sent. It should pop up in a few seconds.'); loadBell(); }).catch(fail));
+}
+
+let notes = { unread: 0, items: [] };
+async function loadBell() {
+  try { notes = await api('GET', '/api/notes'); } catch { return; }
+  const b = $('#bellN');
+  b.hidden = !notes.unread; b.textContent = notes.unread > 9 ? '9+' : notes.unread;
+  $('#bell').classList.toggle('ring', notes.unread > 0);
+}
+function bell() {
+  $('#bell').hidden = false;
+  $('#bell').addEventListener('click', async () => {
+    await loadBell();
+    const d = openDialog(`<div class="in"><div class="row"><h2 class="grow">Notifications</h2><button class="btn ghost sm" data-close>Close</button></div>
+      <div class="notes">${notes.items.length ? notes.items.map((n) => `<a class="note ${n.readAt ? '' : 'unread'}" href="${esc(n.url.startsWith('/') ? n.url : '/app')}" data-close>
+        <strong>${esc(n.title)}</strong><span>${esc(n.body)}</span><small>${esc(when(n.at))}</small></a>`).join('') : '<p class="mute">Nothing yet. Booking updates will show up here.</p>'}</div></div>`);
+    d.querySelectorAll('.note').forEach((a) => a.addEventListener('click', () => { const h = new URL(a.href).hash; if (h) location.hash = h; }));
+    if (notes.unread) { await api('POST', '/api/notes/read').catch(() => {}); loadBell(); }
+  });
+  loadBell();
+  setInterval(() => { if (!document.hidden) loadBell(); }, 45_000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) loadBell(); });
+}
+
 // ======================= start =======================
 (async () => {
   let r;
@@ -538,8 +598,8 @@ function live() {
   if (!r.user) return location.replace('/login?next=' + encodeURIComponent('/app' + location.hash));
   me = r.user; setCsrf(r.csrf);
   pub = await api('GET', '/api/public/shop');
-  header(); tabs(); boot(); setupInstall();
-  $('#logout').addEventListener('click', async () => { try { await api('POST', '/api/auth/logout'); } finally { location.replace('/'); } });
+  header(); tabs(); boot(); setupInstall(); syncPush(); bell();
+  $('#logout').addEventListener('click', async () => { try { await forgetDevice(); await api('POST', '/api/auth/logout'); } finally { location.replace('/'); } });
   addEventListener('hashchange', route);
   route();
   if (me.mustChange) forcePassword();

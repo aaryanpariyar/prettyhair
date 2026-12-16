@@ -14,6 +14,7 @@ const config = loadConfig();
 const app = createApp(config);
 await ensureAdmin(app.db, process.env);
 if (process.env.SEED_DEMO === '1') await seedDemo(app.db);
+app.notifier.start();
 
 app.server.listen(config.port, config.host, () => {
   console.log(`Iris Salon running on http://${config.host}:${config.port} (${config.production ? 'production' : 'development'})`);

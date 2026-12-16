@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tx } from './db.js';
+import { createNotifier } from './notify.js';
 import { shopNow, isDate, addDays, dow, hm, toMin } from './time.js';
 import {
   HttpError, bad, str, int, bool, email, phone, password,
@@ -32,9 +33,13 @@ export function registerRoutes(app) {
       name: s.name, tagline: s.tagline, address: s.address, phone: s.phone, email: s.email,
       open: s.open_min, close: s.close_min, closedDays: JSON.parse(s.closed_days), tz: s.tz, currency: s.currency,
       step: s.step_min, bookingDays: s.booking_days, cancelHours: s.cancel_hours, maxUpcoming: s.max_upcoming,
-      notice: s.notice, paused: !!s.paused,
+      notice: s.notice, paused: !!s.paused, remindDays: s.remind_days,
     };
   }
+
+  const notifier = createNotifier({ db, config: app.config, shop });
+  app.notifier = notifier;
+  const fire = (fn) => { try { fn(); } catch (e) { console.error('Notify', e); } };
 
   const balance = (uid) => q('SELECT COALESCE(SUM(delta), 0) AS n FROM points WHERE customer_id = ?').get(uid).n;
   const reserved = (uid) => q("SELECT COALESCE(SUM(cost), 0) AS n FROM redemptions WHERE customer_id = ? AND status = 'asked'").get(uid).n;
@@ -126,7 +131,8 @@ export function registerRoutes(app) {
 
   function publicUser(u) {
     const barber = u.role === 'barber' ? q('SELECT id FROM barbers WHERE user_id = ?').get(u.id) : null;
-    return { id: u.id, role: u.role, name: u.name, email: u.email, phone: u.phone, mustChange: !!(u.must_change_password ?? u.mustChange), barberId: barber?.id ?? null };
+    return { id: u.id, role: u.role, name: u.name, email: u.email, phone: u.phone, mustChange: !!(u.must_change_password ?? u.mustChange), barberId: barber?.id ?? null,
+      reminders: !!(u.reminders ?? 1), emailNotes: !!(u.email_notes ?? 1) };
   }
 
   async function login(ctx, scope) {
@@ -216,12 +222,13 @@ export function registerRoutes(app) {
       cancelHours: v('cancelHours', (x) => int(x, 'Cancel notice', { min: 0, max: 72 })),
       maxUpcoming: v('maxUpcoming', (x) => int(x, 'Bookings per customer', { min: 1, max: 20 })),
       notice: v('notice', (x) => str(x, 'Notice', { max: 200, required: false })),
+      remindDays: v('remindDays', (x) => int(x, 'Reminder days', { min: 0, max: 120 })),
       paused: b.paused !== undefined ? bool(b.paused) : cur.paused,
     };
     q(`UPDATE shop SET name=?, tagline=?, address=?, phone=?, email=?, open_min=?, close_min=?, closed_days=?, tz=?, currency=?,
-       booking_days=?, cancel_hours=?, max_upcoming=?, notice=?, paused=? WHERE id = 1`)
+       booking_days=?, cancel_hours=?, max_upcoming=?, notice=?, paused=?, remind_days=? WHERE id = 1`)
       .run(next.name, next.tagline, next.address, next.phone, next.email, open, close, JSON.stringify(closed), tz, next.currency,
-        next.bookingDays, next.cancelHours, next.maxUpcoming, next.notice, next.paused ? 1 : 0);
+        next.bookingDays, next.cancelHours, next.maxUpcoming, next.notice, next.paused ? 1 : 0, next.remindDays);
     audit(ctx, 'shop.updated', JSON.stringify({ ...next, open, close, closed, tz }));
     events.emit('shop', {});
     return { shop: shop() };
@@ -295,6 +302,62 @@ export function registerRoutes(app) {
     return { user: publicUser(q('SELECT * FROM users WHERE id = ?').get(ctx.user.id)) };
   });
 
+  // ======================= notifications =======================
+  r.add('GET', '/api/push/key', () => ({ key: notifier.vapidPublicKey, email: notifier.mailReady() }));
+
+  r.add('POST', '/api/push/subscribe', { auth: 'app' }, (ctx) => {
+    rate(ctx, 'push', 30, 60 * 60_000);
+    const endpoint = str(ctx.body.endpoint, 'Endpoint', { max: 1000 });
+    const p256dh = str(ctx.body.keys?.p256dh, 'Key', { max: 120 }), auth = str(ctx.body.keys?.auth, 'Key', { max: 60 });
+    if (!notifier.validPushEndpoint(endpoint)) throw bad('This browser\'s push service is not supported.');
+    if (Buffer.from(p256dh, 'base64url').length !== 65 || Buffer.from(auth, 'base64url').length !== 16) throw bad('Invalid push keys.');
+    q(`INSERT INTO push_subs (user_id, endpoint, p256dh, auth) VALUES (?, ?, ?, ?)
+       ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth`).run(ctx.user.id, endpoint, p256dh, auth);
+    if (q('SELECT COUNT(*) AS n FROM push_subs WHERE user_id = ?').get(ctx.user.id).n > 10)
+      q('DELETE FROM push_subs WHERE user_id = ? AND id NOT IN (SELECT id FROM push_subs WHERE user_id = ? ORDER BY id DESC LIMIT 10)').run(ctx.user.id, ctx.user.id);
+    audit(ctx, 'push.subscribed', new URL(endpoint).host);
+    return { ok: true };
+  });
+
+  r.add('POST', '/api/push/unsubscribe', { auth: 'app' }, (ctx) => {
+    q('DELETE FROM push_subs WHERE user_id = ? AND endpoint = ?').run(ctx.user.id, str(ctx.body.endpoint, 'Endpoint', { max: 1000 }));
+    return { ok: true };
+  });
+
+  r.add('POST', '/api/push/test', { auth: 'app' }, async (ctx) => {
+    rate(ctx, 'pushtest', 10, 60 * 60_000);
+    const devices = q('SELECT COUNT(*) AS n FROM push_subs WHERE user_id = ?').get(ctx.user.id).n;
+    await notifier.notify(ctx.user.id, { title: 'Notifications are on ✂️', body: `This is how ${shop().name} will reach you.`, url: '/app#profile', email: false });
+    return { devices };
+  });
+
+  r.add('GET', '/api/notes', { auth: 'app' }, (ctx) => ({
+    unread: q('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL').get(ctx.user.id).n,
+    items: q('SELECT id, title, body, url, read_at AS readAt, created_at AS at FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 40').all(ctx.user.id),
+  }));
+  r.add('POST', '/api/notes/read', { auth: 'app' }, (ctx) => {
+    q("UPDATE notifications SET read_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id = ? AND read_at IS NULL").run(ctx.user.id);
+    return { ok: true };
+  });
+
+  r.add('PATCH', '/api/auth/prefs', { auth: 'app' }, (ctx) => {
+    const u = q('SELECT * FROM users WHERE id = ?').get(ctx.user.id);
+    const reminders = ctx.body.reminders !== undefined ? (bool(ctx.body.reminders) ? 1 : 0) : u.reminders;
+    const emailNotes = ctx.body.emailNotes !== undefined ? (bool(ctx.body.emailNotes) ? 1 : 0) : u.email_notes;
+    q('UPDATE users SET reminders = ?, email_notes = ? WHERE id = ?').run(reminders, emailNotes, u.id);
+    return { user: publicUser(q('SELECT * FROM users WHERE id = ?').get(u.id)) };
+  });
+
+  // One-click "stop haircut reminders" link from emails. Signed, so it only works for that person.
+  r.add('GET', '/api/unsubscribe', (ctx) => {
+    const uid = Number(ctx.query.get('u')), t = String(ctx.query.get('t') || '');
+    const ok = Number.isInteger(uid) && uid > 0 && t.length === 32 && crypto.timingSafeEqual(Buffer.from(t), Buffer.from(notifier.unsubToken(uid)));
+    if (ok) q('UPDATE users SET reminders = 0 WHERE id = ?').run(uid);
+    const msg = ok ? 'Done. You will not get haircut reminders any more. You can turn them back on in the app under Profile.' : 'This link is not valid.';
+    ctx.res.writeHead(ok ? 200 : 400, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    ctx.res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Reminders</title><link rel="stylesheet" href="/css/base.css"><link rel="stylesheet" href="/css/app.css"><body class="doc"><div class="pole-strip"></div><main class="wrap doc-body"><h1>${ok ? 'Unsubscribed' : 'Oops'}</h1><p>${msg}</p><p><a href="/">Back to the site</a></p></main>`);
+  });
+
   // ======================= customers =======================
   const CUSTOMER = { auth: 'app', roles: ['customer'] };
 
@@ -331,6 +394,7 @@ export function registerRoutes(app) {
       return bid;
     });
     slotsChanged(barber.id, date);
+    fire(() => notifier.bookingEvent('created', q('SELECT * FROM bookings WHERE id = ?').get(id)));
     audit(ctx, 'booking.created', `#${id} ${date} ${hm(start)} barber ${barber.id}`);
     return { booking: serialBooking(q(BOOKING_SELECT + ' WHERE b.id = ?').get(id)) };
   });
@@ -343,6 +407,7 @@ export function registerRoutes(app) {
     } else canStaffTouch(ctx.user, b);
     if (b.status !== 'booked') throw conflict('This booking is no longer active.');
     cancelBooking(b);
+    fire(() => notifier.bookingEvent('cancelled', b, { by: ctx.user.id }));
     audit(ctx, 'booking.cancelled', `#${b.id}`);
     return { ok: true };
   });
@@ -748,6 +813,7 @@ export function registerRoutes(app) {
     const b = getBooking(ctx.params.id);
     if (b.status !== 'booked') throw conflict('This booking is no longer active.');
     cancelBooking(b);
+    fire(() => notifier.bookingEvent('cancelled', b, { by: ctx.user.id }));
     audit(ctx, 'booking.cancelled', `#${b.id} by admin`);
     return { ok: true };
   });

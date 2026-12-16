@@ -74,7 +74,7 @@ export function createApp(config = loadConfig()) {
       const token = parseCookies(req)[cookieName(scope)];
       if (!token || token.length > 100) return null;
       const h = sha256(token), now = Date.now(), s = SESSION[scope];
-      const row = db.prepare(`SELECT s.*, u.id AS uid, u.role, u.name, u.email, u.phone, u.active, u.must_change_password
+      const row = db.prepare(`SELECT s.*, u.id AS uid, u.role, u.name, u.email, u.phone, u.active, u.must_change_password, u.reminders, u.email_notes
         FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.scope = ?`).get(h, scope);
       if (!row) return null;
       if (row.expires_at < now || row.last_seen + s.idle < now || !row.active || !s.roles.includes(row.role)) {
@@ -86,7 +86,8 @@ export function createApp(config = loadConfig()) {
       return {
         csrf: row.csrf, hash: h,
         user: { id: row.uid, role: row.role, name: row.name, email: row.email, phone: row.phone,
-          mustChange: !!row.must_change_password, barberId: barber?.id ?? null },
+          mustChange: !!row.must_change_password, barberId: barber?.id ?? null,
+          reminders: !!row.reminders, emailNotes: !!row.email_notes },
       };
     },
   };

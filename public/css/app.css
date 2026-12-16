@@ -230,3 +230,15 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 14.5px; }
 .tabs-bar { top: calc(72px + env(safe-area-inset-top)); }
 @media (max-width: 760px) { .tabs-bar { top: auto; } }
 .auth-links { justify-content: center; }
+
+/* ---------- notifications ---------- */
+.bell { position: relative; }
+.bell-n { position: absolute; top: -4px; right: -4px; }
+.bell.ring svg { animation: ring 2.4s ease-in-out infinite; transform-origin: 50% 10%; }
+@keyframes ring { 0%, 70%, 100% { transform: rotate(0); } 75% { transform: rotate(14deg); } 80% { transform: rotate(-12deg); } 85% { transform: rotate(8deg); } 90% { transform: rotate(-4deg); } }
+.notes { display: grid; gap: 8px; max-height: 60vh; overflow-y: auto; }
+.note { display: grid; gap: 4px; padding: 12px 14px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line); color: var(--ink); text-decoration: none; }
+.note span { white-space: pre-line; color: var(--mute); font-size: 14.5px; }
+.note small { color: var(--dim); }
+.note.unread { border-left: 4px solid var(--red); }
+.nudge { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 14px 16px; margin-bottom: 18px; border-radius: 16px; background: linear-gradient(120deg, #e2382f22, var(--panel)); border: 1px solid #e2382f66; }
