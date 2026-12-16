@@ -1,0 +1,21 @@
+# systemd unit. Install: sudo cp deploy/iris-salon.service /etc/systemd/system/ && sudo systemctl enable --now iris-salon
+[Unit]
+Description=Iris Salon booking site
+After=network.target
+
+[Service]
+Type=simple
+User=iris
+WorkingDirectory=/opt/iris-salon
+EnvironmentFile=/opt/iris-salon/.env
+ExecStart=/usr/bin/node server.js
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/iris-salon/data
+
+[Install]
+WantedBy=multi-user.target

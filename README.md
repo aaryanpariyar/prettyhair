@@ -1,0 +1,74 @@
+# Iris Salon: barbershop website, booking app and admin panel
+
+One small Node.js server with **no third-party packages**: it uses Node's built-in SQLite, crypto and HTTP.
+
+| Address | Who | What |
+|---|---|---|
+| `/` | Everyone | Interactive website: floating tools that scatter from the cursor, a 3D barber pole, live chair availability, a loyalty calculator |
+| `/login`, `/register` | Customers, barbers, shop owner | One sign-in page for the shop site |
+| `/app` | Customer | Book (barber → service → day → time), visits, loyalty card and rewards, profile |
+| `/app` | Barber | Their own day: appointments, mark done or no-show, block times |
+| `/app` | Owner | Desk for all chairs, customers and points, reward requests, barbers, menu, rewards, shop hours |
+| `/admin` | Admin | A separate sign-in. Users and roles, password resets, all bookings, shop settings, audit log, backups |
+
+Taken slots show as **Booked** to everyone, live: other people's pages update within a second, with no reload. Nobody but staff ever sees who booked.
+
+## Run it locally
+
+Needs **Node.js 22.13 or newer** (the built-in `node:sqlite`).
+
+```bash
+SEED_DEMO=1 npm start            # http://127.0.0.1:3000
+```
+
+The first start creates an admin account and prints a **one-time password** for `/admin`. With `SEED_DEMO=1` it also prints demo logins for an owner, a barber (Rajan) and a customer. Run `npm test` for the end-to-end API tests.
+
+## Go live
+
+1. Get a small Linux server and point your domain at it.
+2. Copy this folder to `/opt/iris-salon`, then `cp .env.example .env` and fill it in: `PUBLIC_ORIGIN`, `ADMIN_EMAIL`, and either `ADMIN_PASSWORD` or leave it empty to get a printed one-time password. **Do not set `SEED_DEMO`.**
+3. Put HTTPS in front: `deploy/Caddyfile` (automatic certificates, easiest) or `deploy/nginx.conf`.
+4. Start it: `deploy/iris-salon.service` (systemd) or Docker:
+   ```bash
+   docker build -t iris-salon .
+   docker run -d --name iris -p 127.0.0.1:3000:3000 -v iris-data:/data \
+     -e PUBLIC_ORIGIN=https://www.example.com -e TRUST_PROXY=1 -e ADMIN_EMAIL=you@example.com iris-salon
+   docker logs iris     # shows the one-time admin password
+   ```
+5. Sign in at `/admin`, set your password, then create the **owner** account (Users → Add user). The owner adds barber logins under Shop → Barbers.
+6. Schedule backups: `deploy/backup.cron`, or Admin → Security → Make a backup. Copy backups off the server too.
+
+Locked out of admin? On the server, run `npm run create-admin -- you@example.com`.
+
+## Install on phones (iOS and Android)
+
+The site is an installable web app (PWA), so no app store is needed. Visitors tap **Get the app** on the website, the login page or the app header.
+
+- **Android (Chrome, Edge, Samsung Internet):** a real install prompt appears, and the app gets an icon, a splash screen and shortcuts (Book a chair, My visits).
+- **iPhone and iPad:** Apple doesn't let websites trigger an install, so the button shows the steps: Share → **Add to Home Screen**. The app then opens full screen with the barber-pole icon.
+
+Installing only works over **HTTPS** (or on `localhost`). Testing from a phone against `http://192.168.x.x` shows the steps but won't install. The service worker (`public/sw.js`) caches only the app shell for offline start-up. It never caches `/api` or `/admin`, so personal data and slot availability always come live from the server. After changing files in `public/`, bump `CACHE` in `sw.js`. Regenerate the PNG icons with `npm run icons`.
+
+## Security
+
+- **Passwords**: scrypt (N=2^15) with a random salt per user. A login with an unknown email takes as long as a wrong password. At least 10 characters with letters and numbers.
+- **Sessions**: random 256-bit tokens, stored only as SHA-256 hashes. Cookies are `HttpOnly`, `SameSite=Strict`, and `Secure` plus `__Host-` in production. Admin has a separate cookie and its sessions end after 8 hours, or 30 minutes idle. The session is rotated on login. A password change, role change or account disable signs the user out everywhere.
+- **Brute force**: 5 wrong passwords lock the account for 15 minutes. Per-IP rate limits on login, sign-up, booking, redeeming and the API overall.
+- **CSRF**: a per-session token header on every change, plus an Origin / Sec-Fetch-Site check.
+- **Headers**: strict Content-Security-Policy (no inline scripts or styles), HSTS, `X-Frame-Options: DENY`, nosniff, Referrer-Policy, Permissions-Policy.
+- **Access control is enforced on the server**: customers only see their own data, barbers only their own chair, owners can't touch admin functions, admin can't lock out the last admin.
+- **Data integrity**: every query is parameterised. A booking claims each 30-minute slot through a database primary key, so two people can never book the same time, even at the same instant. Points come only from staff-confirmed visits and can't be granted twice. Reward redemptions reserve points.
+- **Privacy**: customers can delete their account (personal data is erased and history anonymised). Every sign-in and admin or staff action goes to the audit log. See `public/privacy.html`.
+
+## Layout
+
+```
+server.js            entry point (.env loading, admin bootstrap, graceful shutdown)
+src/app.js           HTTP server, sessions, CSRF, origin checks, live event stream
+src/routes.js        all API endpoints and business rules
+src/db.js            schema and seed (Iris Salon, Rajan / Suman / Bikash, menu, rewards)
+src/security.js      hashing, tokens, rate limiter, input validation
+public/              website, app, admin panel (plain HTML/CSS/JS modules)
+test/api.test.js     end-to-end tests: double booking, CSRF, roles, lockout, points
+deploy/              Caddy, nginx, systemd and backup cron
+```

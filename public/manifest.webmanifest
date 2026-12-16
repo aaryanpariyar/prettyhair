@@ -1,0 +1,23 @@
+{
+  "id": "/app",
+  "name": "Iris Salon",
+  "short_name": "Iris Salon",
+  "description": "Book your barber, see your visits and collect loyalty points.",
+  "start_url": "/app",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#071518",
+  "theme_color": "#071518",
+  "categories": ["lifestyle", "business"],
+  "icons": [
+    { "src": "/img/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/img/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/img/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/img/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "shortcuts": [
+    { "name": "Book a chair", "url": "/app#book", "icons": [{ "src": "/img/icon-192.png", "sizes": "192x192" }] },
+    { "name": "My visits", "url": "/app#visits", "icons": [{ "src": "/img/icon-192.png", "sizes": "192x192" }] }
+  ]
+}

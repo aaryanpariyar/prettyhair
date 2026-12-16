@@ -1,0 +1,17 @@
+{
+  "name": "iris-salon",
+  "version": "1.0.0",
+  "description": "Iris Salon barbershop website, booking app, staff desk and admin panel",
+  "private": true,
+  "type": "module",
+  "main": "server.js",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test test/",
+    "create-admin": "node scripts/create-admin.js",
+    "backup": "node scripts/backup.js",
+    "icons": "node scripts/make-icons.js"
+  }
+}

@@ -1,0 +1,187 @@
+// End-to-end API tests against a throwaway in-memory database.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { createApp } from '../src/app.js';
+import { hashPassword } from '../src/security.js';
+import { shopNow, addDays } from '../src/time.js';
+
+let app, base;
+const cfg = { port: 0, host: '127.0.0.1', dbFile: ':memory:', publicDir: path.resolve('public'), secure: false, trustProxy: false, origin: '', production: false, rateFactor: 100 };
+
+before(async () => {
+  app = createApp(cfg);
+  await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+  base = `http://127.0.0.1:${app.server.address().port}`;
+  const add = async (role, email) => app.db.prepare('INSERT INTO users (role, name, email, phone, password_hash) VALUES (?, ?, ?, ?, ?)').run(role, role + ' user', email, '9800000000', await hashPassword('correct-horse-1'));
+  await add('admin', 'admin@t.local');
+  await add('owner', 'owner@t.local');
+  const b = await add('barber', 'barber@t.local');
+  app.db.prepare('UPDATE barbers SET user_id = ? WHERE id = 1').run(Number(b.lastInsertRowid));
+});
+after(() => { app.server.close(); app.server.closeAllConnections?.(); });
+
+// A tiny cookie-keeping client.
+function client() {
+  let cookie = '', csrf = '';
+  const call = async (method, url, body, headers = {}) => {
+    const h = { 'Content-Type': 'application/json', Origin: base, ...headers };
+    if (cookie) h.Cookie = cookie;
+    if (csrf && method !== 'GET') h['X-CSRF-Token'] = csrf;
+    const r = await fetch(base + url, { method, headers: h, body: body ? JSON.stringify(body) : undefined });
+    const set = r.headers.getSetCookie?.() || [];
+    for (const c of set) { const kv = c.split(';')[0]; if (kv.endsWith('=')) cookie = ''; else cookie = kv; }
+    let data = {}; try { data = await r.json(); } catch { /* none */ }
+    return { status: r.status, data, headers: r.headers };
+  };
+  return {
+    call,
+    async login(email, scope = 'auth') { const r = await call('POST', `/api/${scope}/login`, { email, password: 'correct-horse-1' }); const me = await call('GET', `/api/${scope}/me`); csrf = me.data.csrf; return r; },
+    async register(email) { const r = await call('POST', '/api/auth/register', { name: 'Test Person', email, phone: '9811111111', password: 'secret-pass-99' }); csrf = (await call('GET', '/api/auth/me')).data.csrf; return r; },
+    get csrf() { return csrf; }, set csrf(v) { csrf = v; },
+  };
+}
+const tomorrow = () => addDays(shopNow('Asia/Kathmandu').date, 1);
+
+test('security headers are sent', async () => {
+  const r = await fetch(base + '/');
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get('content-security-policy'), /script-src 'self'/);
+  assert.equal(r.headers.get('x-frame-options'), 'DENY');
+  assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+});
+
+test('static files cannot escape the public folder', async () => {
+  for (const p of ['/../package.json', '/%2e%2e/package.json', '/..%2fsrc/app.js']) {
+    const r = await fetch(base + p);
+    assert.notEqual(r.status, 200, p);
+  }
+});
+
+test('registration validates input and hides the password', async () => {
+  const c = client();
+  assert.equal((await c.call('POST', '/api/auth/register', { name: 'A', email: 'bad', phone: '1', password: 'short' })).status, 400);
+  const r = await c.register('cust1@t.local');
+  assert.equal(r.status, 200);
+  assert.equal(r.data.user.role, 'customer');
+  assert.equal(r.data.user.password_hash, undefined);
+  const row = app.db.prepare('SELECT password_hash FROM users WHERE email = ?').get('cust1@t.local');
+  assert.match(row.password_hash, /^scrypt\$/);
+  assert.equal((await client().call('POST', '/api/auth/register', { name: 'Dup', email: 'CUST1@t.local', phone: '9811111111', password: 'secret-pass-99' })).status, 409);
+});
+
+test('wrong passwords lock the account', async () => {
+  await client().register('lock@t.local');
+  const c = client();
+  for (let i = 0; i < 5; i++) assert.equal((await c.call('POST', '/api/auth/login', { email: 'lock@t.local', password: 'nope-nope-1' })).status, 401);
+  assert.equal((await c.call('POST', '/api/auth/login', { email: 'lock@t.local', password: 'secret-pass-99' })).status, 423);
+});
+
+test('admins cannot sign in on the shop site, and others cannot sign in to admin', async () => {
+  assert.equal((await client().login('admin@t.local')).status, 401);
+  assert.equal((await client().login('owner@t.local', 'admin')).status, 401);
+  assert.equal((await client().login('admin@t.local', 'admin')).status, 200);
+});
+
+test('CSRF token and same-origin are required for changes', async () => {
+  const c = client();
+  await c.register('csrf@t.local');
+  const tok = c.csrf;
+  c.csrf = '';
+  assert.equal((await c.call('PATCH', '/api/auth/profile', { name: 'X Y', phone: '9800000001' })).status, 403);
+  c.csrf = tok;
+  assert.equal((await c.call('PATCH', '/api/auth/profile', { name: 'X Y', phone: '9800000001' }, { Origin: 'https://evil.example' })).status, 403);
+  assert.equal((await c.call('PATCH', '/api/auth/profile', { name: 'X Y', phone: '9800000001' })).status, 200);
+});
+
+test('a slot can only be booked once, and others see it as booked', async () => {
+  const a = client(), b = client();
+  await a.register('book-a@t.local'); await b.register('book-b@t.local');
+  const date = tomorrow();
+  const body = { barberId: 1, serviceId: 3, date, start: 600 }; // 60 min: 10:00 and 10:30
+  const [r1, r2] = await Promise.all([a.call('POST', '/api/bookings', body), b.call('POST', '/api/bookings', body)]);
+  assert.deepEqual([r1.status, r2.status].sort(), [200, 409]);
+  const overlap = await b.call('POST', '/api/bookings', { ...body, serviceId: 1, start: 630 });
+  assert.equal(overlap.status, 409);
+  const { data } = await client().call('GET', `/api/public/slots?barber=1&date=${date}`);
+  const st = Object.fromEntries(data.slots.map((x) => [x.m, x.s]));
+  assert.equal(st[600], 'booked'); assert.equal(st[630], 'booked'); assert.equal(st[660], 'free');
+  assert.ok(!JSON.stringify(data).includes('book-a'), 'no customer data in public slots');
+});
+
+test('bookings outside hours or in the past are refused', async () => {
+  const c = client(); await c.register('hours@t.local');
+  assert.equal((await c.call('POST', '/api/bookings', { barberId: 1, serviceId: 1, date: tomorrow(), start: 1140 })).status, 409);
+  assert.equal((await c.call('POST', '/api/bookings', { barberId: 1, serviceId: 1, date: tomorrow(), start: 615 })).status, 400);
+  assert.equal((await c.call('POST', '/api/bookings', { barberId: 1, serviceId: 1, date: '2020-01-01', start: 600 })).status, 409);
+});
+
+test('customers cannot see or cancel other people\'s bookings or staff screens', async () => {
+  const a = client(), b = client();
+  await a.register('own-a@t.local'); await b.register('own-b@t.local');
+  const r = await a.call('POST', '/api/bookings', { barberId: 2, serviceId: 1, date: tomorrow(), start: 720 });
+  assert.equal(r.status, 200);
+  assert.equal((await b.call('POST', `/api/bookings/${r.data.booking.id}/cancel`)).status, 404);
+  assert.equal((await b.call('GET', '/api/staff/day')).status, 403);
+  assert.equal((await b.call('GET', '/api/owner/customers')).status, 403);
+  assert.equal((await b.call('GET', '/api/admin/users')).status, 401);
+  assert.equal((await a.call('POST', `/api/bookings/${r.data.booking.id}/cancel`)).status, 200);
+  const { data } = await client().call('GET', `/api/public/slots?barber=2&date=${tomorrow()}`);
+  assert.equal(data.slots.find((x) => x.m === 720).s, 'free', 'cancel frees the slot');
+});
+
+test('barbers only touch their own chair', async () => {
+  const c = client(); await c.register('barb-c@t.local');
+  const mine = await c.call('POST', '/api/bookings', { barberId: 1, serviceId: 1, date: tomorrow(), start: 900 });
+  const other = await c.call('POST', '/api/bookings', { barberId: 3, serviceId: 1, date: tomorrow(), start: 900 });
+  const barber = client(); await barber.login('barber@t.local');
+  const day = await barber.call('GET', `/api/staff/day?date=${tomorrow()}`);
+  assert.equal(day.status, 200);
+  assert.ok(day.data.bookings.every((b) => b.barberId === 1));
+  assert.equal((await barber.call('POST', `/api/bookings/${other.data.booking.id}/cancel`)).status, 403);
+  assert.equal((await barber.call('POST', '/api/blocks', { barberId: 3, date: tomorrow(), start: 960 })).status, 403);
+  assert.equal((await barber.call('POST', `/api/bookings/${mine.data.booking.id}/status`, { status: 'completed' })).status, 409, 'cannot close a future booking');
+});
+
+test('points come from completed visits and rewards need enough of them', async () => {
+  const c = client(); await c.register('pts@t.local');
+  const uid = app.db.prepare('SELECT id FROM users WHERE email = ?').get('pts@t.local').id;
+  const today = shopNow('Asia/Kathmandu').date;
+  const bid = Number(app.db.prepare(`INSERT INTO bookings (ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points) VALUES ('TST001', ?, 1, 3, 'Haircut and beard', ?, 0, 60, 700, 200)`).run(uid, addDays(today, -1)).lastInsertRowid);
+  assert.equal((await c.call('POST', '/api/redemptions', { rewardId: 1 })).status, 409);
+  const owner = client(); await owner.login('owner@t.local');
+  assert.equal((await owner.call('POST', `/api/bookings/${bid}/status`, { status: 'completed' })).status, 200);
+  assert.equal((await owner.call('POST', `/api/bookings/${bid}/status`, { status: 'completed' })).status, 409, 'no double points');
+  const red = await c.call('POST', '/api/redemptions', { rewardId: 1 });
+  assert.equal(red.status, 200);
+  assert.equal((await c.call('POST', '/api/redemptions', { rewardId: 1 })).status, 409, 'points are reserved');
+  const list = await owner.call('GET', '/api/owner/redemptions');
+  const x = list.data.redemptions.find((y) => y.code === red.data.code);
+  assert.equal((await owner.call('POST', `/api/owner/redemptions/${x.id}/grant`)).status, 200);
+  const sum = await c.call('GET', '/api/my/summary');
+  assert.equal(sum.data.points.balance, 50);
+});
+
+test('admin manages users and every action is audited', async () => {
+  const a = client(); await a.login('admin@t.local', 'admin');
+  const r = await a.call('POST', '/api/admin/users', { role: 'barber', name: 'New Barber', email: 'nb@t.local', password: 'temp-pass-123' });
+  assert.equal(r.status, 200);
+  assert.ok(app.db.prepare('SELECT 1 FROM barbers WHERE user_id = ?').get(r.data.id), 'barber profile created');
+  const me = (await a.call('GET', '/api/admin/me')).data.user;
+  assert.equal((await a.call('PATCH', `/api/admin/users/${me.id}`, { role: 'customer' })).status, 409, 'cannot demote self');
+  assert.equal((await a.call('POST', `/api/admin/users/${r.data.id}/delete`)).status, 200);
+  const gone = app.db.prepare('SELECT * FROM users WHERE id = ?').get(r.data.id);
+  assert.equal(gone.active, 0); assert.match(gone.email, /@invalid$/);
+  const log = await a.call('GET', '/api/admin/audit');
+  assert.ok(log.data.audit.some((x) => x.action === 'user.created'));
+});
+
+test('session cookie is HttpOnly and SameSite, logout ends it', async () => {
+  const c = client();
+  const r = await c.call('POST', '/api/auth/register', { name: 'Cookie Test', email: 'cookie@t.local', phone: '9811111111', password: 'secret-pass-99' });
+  const set = r.headers.get('set-cookie');
+  assert.match(set, /HttpOnly/); assert.match(set, /SameSite=Strict/);
+  c.csrf = (await c.call('GET', '/api/auth/me')).data.csrf;
+  await c.call('POST', '/api/auth/logout');
+  assert.equal((await c.call('GET', '/api/auth/me')).data.user, null);
+});

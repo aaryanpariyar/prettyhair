@@ -1,0 +1,168 @@
+import http from 'node:http';
+import path from 'node:path';
+import { openDb } from './db.js';
+import { Router, readJson, sendJson, parseCookies, cookie, securityHeaders, serveStatic } from './http.js';
+import { HttpError, RateLimiter, newToken, sha256, safeEqual } from './security.js';
+import { registerRoutes } from './routes.js';
+
+const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
+export const SESSION = {
+  app: { cookie: 'sid', absolute: 30 * DAY, idle: 14 * DAY, roles: ['owner', 'barber', 'customer'] },
+  admin: { cookie: 'asid', absolute: 8 * HOUR, idle: 30 * MIN, roles: ['admin'] },
+};
+
+export function loadConfig(env = process.env) {
+  const production = env.NODE_ENV === 'production';
+  return {
+    port: Number(env.PORT || 3000),
+    host: env.HOST || '127.0.0.1',
+    dbFile: env.DB_FILE || path.resolve('data', 'barber.db'),
+    publicDir: path.resolve(env.PUBLIC_DIR || 'public'),
+    secure: env.COOKIE_SECURE ? env.COOKIE_SECURE === '1' || env.COOKIE_SECURE === 'true' : production,
+    trustProxy: env.TRUST_PROXY === '1' || env.TRUST_PROXY === 'true',
+    origin: env.PUBLIC_ORIGIN ? env.PUBLIC_ORIGIN.replace(/\/+$/, '') : '',
+    production,
+  };
+}
+
+// Live "this slot just went" pushes. Carries only barber id and date, never who booked.
+class Events {
+  constructor() { this.clients = new Set(); this.perIp = new Map(); setInterval(() => this.send(':ping\n\n'), 25_000).unref(); }
+  add(req, res, ip) {
+    const n = this.perIp.get(ip) || 0;
+    if (n >= 8 || this.clients.size >= 1000) return false;
+    this.perIp.set(ip, n + 1);
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no', Connection: 'keep-alive' });
+    res.write('retry: 4000\n\n');
+    const c = { res };
+    this.clients.add(c);
+    req.on('close', () => { this.clients.delete(c); const m = (this.perIp.get(ip) || 1) - 1; m ? this.perIp.set(ip, m) : this.perIp.delete(ip); });
+    return true;
+  }
+  send(raw) { for (const c of this.clients) c.res.write(raw); }
+  emit(type, data) { this.send(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`); }
+}
+
+export function createApp(config = loadConfig()) {
+  const db = openDb(config.dbFile);
+  const router = new Router();
+  const limiter = new RateLimiter();
+  const events = new Events();
+  const cookieName = (scope) => (config.secure ? '__Host-' : '') + SESSION[scope].cookie;
+
+  const sessions = {
+    create(res, user, scope, req, ip) {
+      const token = newToken(), now = Date.now(), s = SESSION[scope];
+      db.prepare(`INSERT INTO sessions (token_hash, user_id, scope, csrf, created_at, last_seen, expires_at, ip, user_agent)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(sha256(token), user.id, scope, newToken(), now, now, now + s.absolute,
+        ip, String(req.headers['user-agent'] || '').slice(0, 200));
+      res.setHeader('Set-Cookie', cookie(cookieName(scope), token, { maxAge: s.absolute / 1000, secure: config.secure }));
+    },
+    destroy(res, ctx, scope) {
+      const token = parseCookies(ctx.req)[cookieName(scope)];
+      if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha256(token));
+      res.setHeader('Set-Cookie', cookie(cookieName(scope), '', { maxAge: 0, secure: config.secure }));
+    },
+    load(req, scope) {
+      const token = parseCookies(req)[cookieName(scope)];
+      if (!token || token.length > 100) return null;
+      const h = sha256(token), now = Date.now(), s = SESSION[scope];
+      const row = db.prepare(`SELECT s.*, u.id AS uid, u.role, u.name, u.email, u.phone, u.active, u.must_change_password
+        FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.scope = ?`).get(h, scope);
+      if (!row) return null;
+      if (row.expires_at < now || row.last_seen + s.idle < now || !row.active || !s.roles.includes(row.role)) {
+        db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(h);
+        return null;
+      }
+      if (now - row.last_seen > MIN) db.prepare('UPDATE sessions SET last_seen = ? WHERE token_hash = ?').run(now, h);
+      const barber = row.role === 'barber' ? db.prepare('SELECT id FROM barbers WHERE user_id = ?').get(row.uid) : null;
+      return {
+        csrf: row.csrf, hash: h,
+        user: { id: row.uid, role: row.role, name: row.name, email: row.email, phone: row.phone,
+          mustChange: !!row.must_change_password, barberId: barber?.id ?? null },
+      };
+    },
+  };
+
+  setInterval(() => db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now()), HOUR).unref();
+
+  const clientIp = (req) => {
+    if (config.trustProxy) {
+      const xf = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+      if (xf) return xf.slice(0, 64);
+    }
+    return req.socket.remoteAddress || '';
+  };
+
+  // Cross-site requests are refused for anything that changes data.
+  function sameOrigin(req) {
+    const origin = req.headers.origin;
+    if (origin) {
+      if (config.origin) return origin === config.origin;
+      try { return new URL(origin).host === req.headers.host; } catch { return false; }
+    }
+    const site = req.headers['sec-fetch-site'];
+    return !site || site === 'same-origin' || site === 'none';
+  }
+
+  const app = { db, router, limiter, events, sessions, config };
+  registerRoutes(app);
+
+  async function handle(req, res) {
+    securityHeaders(res, config);
+    const url = new URL(req.url, 'http://x');
+    const pathname = url.pathname;
+    const ip = clientIp(req);
+
+    if (!pathname.startsWith('/api/')) {
+      if (serveStatic(req, res, config.publicDir, pathname)) return;
+      res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end('<!doctype html><meta charset="utf-8"><title>Not found</title><p>Page not found. <a href="/">Go home</a></p>');
+    }
+
+    if (pathname === '/api/events' && req.method === 'GET') {
+      if (!events.add(req, res, ip)) sendJson(res, 429, { error: 'Too many live connections.' });
+      return;
+    }
+
+    const hit = router.match(req.method, pathname);
+    if (!hit) return sendJson(res, 404, { error: 'Not found.' });
+    if (hit.notAllowed) return sendJson(res, 405, { error: 'Method not allowed.' });
+    const { route, params } = hit;
+
+    const global = limiter.take('api:' + ip, 600, MIN);
+    if (!global.ok) { res.setHeader('Retry-After', global.retryAfter); return sendJson(res, 429, { error: 'Too many requests. Slow down a little.' }); }
+
+    const mutating = req.method !== 'GET' && req.method !== 'HEAD';
+    if (mutating && !sameOrigin(req)) return sendJson(res, 403, { error: 'Cross-site request refused.' });
+
+    const ctx = { req, res, ip, params, query: url.searchParams, body: {}, user: null, session: null, app };
+    if (route.opts.auth) {
+      const s = sessions.load(req, route.opts.auth);
+      if (!s) return sendJson(res, 401, { error: 'Please sign in.' });
+      if (route.opts.roles && !route.opts.roles.includes(s.user.role)) return sendJson(res, 403, { error: 'You do not have access to this.' });
+      if (mutating && !safeEqual(req.headers['x-csrf-token'] || '', s.csrf)) return sendJson(res, 403, { error: 'Your session token is out of date. Reload the page.' });
+      ctx.session = s; ctx.user = s.user;
+    }
+    if (mutating) ctx.body = await readJson(req);
+    const out = await route.handler(ctx);
+    if (!res.headersSent) sendJson(res, 200, out ?? { ok: true });
+  }
+
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((e) => {
+      if (res.headersSent) { res.end(); return; }
+      if (e instanceof HttpError) {
+        if (e.extra?.retryAfter) res.setHeader('Retry-After', e.extra.retryAfter);
+        return sendJson(res, e.status, { error: e.message });
+      }
+      console.error(new Date().toISOString(), req.method, req.url, e);
+      sendJson(res, 500, { error: 'Something went wrong on our side. Please try again.' });
+    });
+  });
+  server.requestTimeout = 30_000;
+  server.headersTimeout = 15_000;
+  server.keepAliveTimeout = 5_000;
+  app.server = server;
+  return app;
+}

@@ -1,0 +1,2 @@
+# Nightly database backup at 03:15, keeping 30 days. Install with: crontab -e (as the iris user)
+15 3 * * * cd /opt/iris-salon && /usr/bin/node scripts/backup.js >> data/backup.log 2>&1 && find data/backups -name 'barber-*.db' -mtime +30 -delete
