@@ -302,7 +302,7 @@ test('with ADMIN_HOST set, the admin panel lives only on its own domain', async 
     assert.equal((await req('shop.test', '/api/admin/me')).status, 404);
     assert.equal((await req('shop.test', '/api/admin/login', { ...login, headers: { ...login.headers, Origin: 'http://shop.test' } })).status, 404);
     assert.equal((await req('shop.test', '/')).status, 200);
-    // X-Forwarded-Host cannot smuggle admin onto the public site.
+    // Without TRUST_PROXY, X-Forwarded-Host cannot smuggle admin onto the public site.
     assert.equal((await req('shop.test', '/api/admin/me', { headers: { 'X-Forwarded-Host': 'admin.shop.test' } })).status, 404);
     // Admin domain: the panel at /, admin API only, nothing from the shop app.
     const home = await req('admin.shop.test', '/');
@@ -317,5 +317,21 @@ test('with ADMIN_HOST set, the admin panel lives only on its own domain', async 
     // Changes on the admin domain must come from the admin domain, not the public site.
     assert.equal((await req('admin.shop.test', '/api/admin/login', { ...login, headers: { ...login.headers, Origin: 'http://shop.test' } })).status, 403);
     assert.equal((await req('admin.shop.test', '/api/admin/login', { ...login, headers: { ...login.headers, Origin: 'http://admin.shop.test' } })).status, 200);
+  } finally { sep.server.close(); sep.server.closeAllConnections?.(); }
+});
+
+test('behind a proxy that rewrites Host (like Railway), the forwarded host picks the admin domain', async () => {
+  const sep = createApp({ ...cfg, origin: 'shop.test', adminHost: 'admin.shop.test', trustProxy: true });
+  await new Promise((r) => sep.server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${sep.server.address().port}`;
+  const get = (p, xfh) => new Promise((resolve, reject) => {
+    const r = http.request(url + p, { headers: { Host: 'internal:8080', 'X-Forwarded-Host': xfh } }, (res) => { res.resume(); resolve(res.statusCode); });
+    r.on('error', reject); r.end();
+  });
+  try {
+    assert.equal(await get('/api/admin/me', 'admin.shop.test'), 200);
+    assert.equal(await get('/api/admin/me', 'shop.test'), 404);
+    assert.equal(await get('/api/admin/me', 'admin.shop.test, shop.test'), 404, 'only the proxy-added last entry counts');
+    assert.equal(await get('/', 'shop.test'), 200);
   } finally { sep.server.close(); sep.server.closeAllConnections?.(); }
 });

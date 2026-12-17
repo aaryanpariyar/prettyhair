@@ -116,9 +116,13 @@ export function createApp(config = loadConfig()) {
     return req.socket.remoteAddress || '';
   };
 
-  // The address the visitor typed, as "host" or "host:port". Only the Host header is used: Caddy and the nginx config
-  // pass it through as-is, while X-Forwarded-Host could be supplied by the visitor and smuggle admin requests onto the public site.
-  const requestHost = (req) => String(req.headers.host || '').trim().toLowerCase();
+  // The address the visitor typed, as "host" or "host:port". Behind a proxy (TRUST_PROXY) the proxy's own X-Forwarded-Host
+  // wins, because hosts like Railway may rewrite Host. Only its last entry is used: a proxy appends or overwrites it, so
+  // earlier entries could come from the visitor. Caddy, Railway and deploy/nginx.conf all set it themselves.
+  const requestHost = (req) => {
+    if (config.trustProxy && req.headers['x-forwarded-host']) return String(req.headers['x-forwarded-host']).split(',').pop().trim().toLowerCase();
+    return String(req.headers.host || '').trim().toLowerCase();
+  };
 
   // Cross-site requests are refused for anything that changes data.
   function sameOrigin(req, onAdminHost) {
