@@ -2,6 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import http from 'node:http';
 import { createApp, loadConfig } from '../src/app.js';
 import { hashPassword } from '../src/security.js';
 import { shopNow, addDays } from '../src/time.js';
@@ -241,4 +242,80 @@ test('admin adds, edits, removes and restores barbers', async () => {
   const rm2 = await a.call('POST', `/api/admin/barbers/${temp.data.id}/remove`, {});
   assert.equal(rm2.data.deleted, true);
   assert.equal(app.db.prepare('SELECT 1 FROM barbers WHERE id = ?').get(temp.data.id), undefined);
+});
+
+test('admin runs the shop: desk, blocks, check-off, menu, rewards, points and reward requests', async () => {
+  const a = client(); await a.login('admin@t.local', 'admin');
+  const owner = client(); await owner.login('owner@t.local');
+  assert.equal((await owner.call('GET', '/api/admin/day')).status, 401, 'owner cookie does not open admin routes');
+  assert.equal((await a.call('GET', '/api/owner/catalog')).status, 401, 'admin cookie does not open owner routes');
+
+  const day = await a.call('GET', `/api/admin/day?date=${tomorrow()}`);
+  assert.equal(day.status, 200);
+  assert.ok(day.data.barbers.length >= 1);
+  const free = day.data.barbers.find((b) => b.id === 1).slots.find((x) => x.s === 'free').m;
+  const blk = await a.call('POST', '/api/admin/blocks', { barberId: 1, date: tomorrow(), start: free, mins: 30 });
+  assert.equal(blk.status, 200, JSON.stringify(blk.data));
+  const st = Object.fromEntries((await client().call('GET', `/api/public/slots?barber=1&date=${tomorrow()}`)).data.slots.map((x) => [x.m, x.s]));
+  assert.equal(st[free], 'booked');
+  assert.equal((await a.call('DELETE', `/api/admin/blocks/${blk.data.id}`)).status, 200);
+
+  const svc = await a.call('POST', '/api/admin/services', { name: 'Hot towel', mins: 30, price: 300, points: 30 });
+  assert.equal(svc.status, 200);
+  assert.equal((await a.call('PATCH', `/api/admin/services/${svc.data.id}`, { price: 350, active: false })).status, 200);
+  const rw = await a.call('POST', '/api/admin/rewards', { name: 'Free wash', cost: 20 });
+  assert.equal(rw.status, 200);
+  const cat = (await a.call('GET', '/api/admin/catalog')).data;
+  assert.equal(cat.services.find((x) => x.id === svc.data.id).price, 350);
+
+  const c = client(); await c.register('adm-pts@t.local');
+  const uid = app.db.prepare('SELECT id FROM users WHERE email = ?').get('adm-pts@t.local').id;
+  const bid = Number(app.db.prepare(`INSERT INTO bookings (ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points) VALUES ('ADM001', ?, 1, 1, 'Haircut', ?, 0, 30, 400, 40)`).run(uid, addDays(shopNow('Asia/Kathmandu').date, -1)).lastInsertRowid);
+  assert.equal((await a.call('POST', `/api/admin/bookings/${bid}/status`, { status: 'completed' })).status, 200);
+  const adj = await a.call('POST', `/api/admin/customers/${uid}/points`, { delta: 5, reason: 'Sorry for the wait' });
+  assert.equal(adj.data.balance, 45);
+  assert.equal((await a.call('GET', `/api/admin/customers?q=adm-pts`)).data.customers.length, 1);
+  const red = await c.call('POST', '/api/redemptions', { rewardId: rw.data.id });
+  assert.equal(red.status, 200);
+  const x = (await a.call('GET', '/api/admin/redemptions')).data.redemptions.find((y) => y.code === red.data.code);
+  assert.equal((await a.call('POST', `/api/admin/redemptions/${x.id}/grant`)).status, 200);
+  assert.equal((await a.call('GET', `/api/admin/customers/${uid}`)).data.customer.balance, 25);
+  assert.equal((await a.call('GET', '/api/admin/today')).status, 200);
+});
+
+test('with ADMIN_HOST set, the admin panel lives only on its own domain', async () => {
+  const sep = createApp({ ...cfg, origin: 'shop.test', adminHost: 'admin.shop.test' });
+  await new Promise((r) => sep.server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${sep.server.address().port}`;
+  await sep.db.prepare('INSERT INTO users (role, name, email, phone, password_hash) VALUES (?, ?, ?, ?, ?)').run('admin', 'Admin', 'sep@t.local', '', await hashPassword('correct-horse-1'));
+  const req = (host, p, opt = {}) => new Promise((resolve, reject) => {
+    const r = http.request(url + p, { method: opt.method || 'GET', headers: { Host: host, ...(opt.headers || {}) } }, (res) => {
+      let b = ''; res.on('data', (c) => { b += c; }); res.on('end', () => resolve({ status: res.statusCode, body: b, headers: res.headers }));
+    });
+    r.on('error', reject); r.end(opt.body);
+  });
+  const login = { method: 'POST', body: JSON.stringify({ email: 'sep@t.local', password: 'correct-horse-1' }), headers: { 'Content-Type': 'application/json' } };
+  try {
+    // Public site: no trace of the admin panel.
+    assert.equal((await req('shop.test', '/admin')).status, 404);
+    assert.equal((await req('shop.test', '/js/admin.js')).status, 404);
+    assert.equal((await req('shop.test', '/api/admin/me')).status, 404);
+    assert.equal((await req('shop.test', '/api/admin/login', { ...login, headers: { ...login.headers, Origin: 'http://shop.test' } })).status, 404);
+    assert.equal((await req('shop.test', '/')).status, 200);
+    // X-Forwarded-Host cannot smuggle admin onto the public site.
+    assert.equal((await req('shop.test', '/api/admin/me', { headers: { 'X-Forwarded-Host': 'admin.shop.test' } })).status, 404);
+    // Admin domain: the panel at /, admin API only, nothing from the shop app.
+    const home = await req('admin.shop.test', '/');
+    assert.equal(home.status, 200); assert.match(home.body, /Admin panel/);
+    assert.equal((await req('admin.shop.test', '/admin')).status, 301);
+    assert.equal((await req('admin.shop.test', '/js/admin.js')).status, 200);
+    assert.equal((await req('admin.shop.test', '/css/app.css')).status, 200);
+    assert.equal((await req('admin.shop.test', '/app')).status, 404);
+    assert.equal((await req('admin.shop.test', '/api/auth/login', login)).status, 404);
+    assert.equal((await req('admin.shop.test', '/api/public/shop')).status, 404);
+    assert.match((await req('admin.shop.test', '/robots.txt')).body, /Disallow: \//);
+    // Changes on the admin domain must come from the admin domain, not the public site.
+    assert.equal((await req('admin.shop.test', '/api/admin/login', { ...login, headers: { ...login.headers, Origin: 'http://shop.test' } })).status, 403);
+    assert.equal((await req('admin.shop.test', '/api/admin/login', { ...login, headers: { ...login.headers, Origin: 'http://admin.shop.test' } })).status, 200);
+  } finally { sep.server.close(); sep.server.closeAllConnections?.(); }
 });

@@ -9,7 +9,7 @@ One small Node.js server with **no third-party packages**: it uses Node's built-
 | `/app` | Customer | Book (barber → service → day → time), visits, loyalty card and rewards, profile |
 | `/app` | Barber | Their own day: appointments, mark done or no-show, block times |
 | `/app` | Owner | Desk for all chairs, customers and points, reward requests, barbers, menu, rewards, shop hours |
-| `/admin` | Admin | A separate sign-in. Users and roles, password resets, barbers (add, edit, remove, restore), all bookings, shop settings, audit log, backups |
+| `/admin`, or its own domain | Admin | A separate sign-in that runs the whole shop: today's desk for every chair (mark done or no-show, block times, cancel), all bookings, customers and points, reward requests, barbers (add, edit, remove, restore), menu and rewards, users and roles (add, edit, delete, reset passwords, sign out), shop settings, audit log, backups |
 
 Taken slots show as **Booked** to everyone, live: other people's pages update within a second, with no reload. Nobody but staff ever sees who booked.
 
@@ -37,6 +37,16 @@ The first start creates an admin account and prints a **one-time password** for 
    ```
 5. Sign in at `/admin`, set your password, then create the **owner** account (Users → Add user). The owner adds barber logins under Shop → Barbers.
 6. Schedule backups: `deploy/backup.cron`, or Admin → Security → Make a backup. Copy backups off the server too.
+
+### Admin on its own domain
+
+To keep the admin panel off the public website, give it its own address, such as `admin.yourshop.com`:
+
+1. Add a DNS record for `admin.yourshop.com` pointing at the same server.
+2. Set `ADMIN_HOST=admin.yourshop.com` in `.env`.
+3. Edit the `admin.example.com` block in `deploy/Caddyfile` (or `deploy/nginx.conf`, and get a certificate for it), then reload the proxy and restart the app.
+
+The panel then opens at `https://admin.yourshop.com/`. On the public site `/admin` and every `/api/admin/…` address return "not found", and the admin domain serves nothing but the panel. Changes on the admin domain are only accepted from the admin domain itself. For extra safety, the proxy configs show how to allow only your own IP or VPN.
 
 Locked out of admin? On the server, run `npm run create-admin -- you@example.com`.
 

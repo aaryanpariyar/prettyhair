@@ -1,4 +1,4 @@
-import { $, $$, esc, api, setCsrf, toast, fail, openDialog, closeDialog, confirmBox, formData, busy, boot, niceDate, addDays, money, when, plural } from './ui.js';
+import { $, $$, esc, api, setCsrf, toast, fail, openDialog, closeDialog, confirmBox, formData, busy, boot, niceDate, addDays, money, when, plural, hm, initials } from './ui.js';
 import { floatField } from './fx.js';
 import { shopForm, readShopForm } from './shopform.js';
 
@@ -208,6 +208,148 @@ function removeBarberDialog(b) {
   });
 }
 
+// ---------- today: the whole shop's day, like the owner's desk ----------
+const STATUS = { booked: 'Booked', completed: 'Done', noshow: 'No-show', cancelled: 'Cancelled' };
+let deskDate = null, deskShop = null;
+const dayLabel = (d, today) => d === today ? 'Today' : d === addDays(today, 1) ? 'Tomorrow' : d === addDays(today, -1) ? 'Yesterday' : niceDate(d);
+VIEWS.today = async () => {
+  if (!deskShop) ({ shop: deskShop } = await api('GET', '/api/admin/shop'));
+  const [d, ov] = await Promise.all([api('GET', `/api/admin/day${deskDate ? `?date=${deskDate}` : ''}`), api('GET', '/api/admin/today')]);
+  deskDate = d.date;
+  const s = deskShop, step = s.step, rowOf = (m) => (m - s.open) / step + 1, rows = (s.close - s.open) / step, now = d.today, cur = s.currency;
+  const past = (b) => b.date < now.date || (b.date === now.date && b.start + b.mins <= now.min);
+  const tag = (b) => b.status === 'booked' && past(b) ? '<span class="tag warn">Awaiting check-off</span>'
+    : `<span class="tag ${b.status === 'completed' ? 'ok' : b.status === 'booked' ? 'teal' : b.status === 'noshow' ? 'warn' : ''}">${STATUS[b.status]}</span>`;
+  const live = d.bookings.filter((b) => b.status === 'booked' || b.status === 'completed');
+  const off = d.bookings.filter((b) => b.status === 'cancelled' || b.status === 'noshow');
+  const appt = (b) => {
+    const canClose = b.status === 'booked' && b.date <= now.date;
+    return `<div class="appt ${b.status}${b.status === 'booked' && past(b) ? ' awaiting' : ''}" data-r="${rowOf(b.start)}" data-span="${Math.ceil(b.mins / step)}">
+      <div class="row"><span class="t">${esc(b.time)}–${esc(b.end)}</span><span class="grow"></span>${tag(b)}</div>
+      <div><strong>${esc(b.customer.name)}</strong> · ${esc(b.customer.phone)}</div>
+      <div class="small mute">${esc(b.service)} · ${esc(money(b.price, cur))} · ref ${esc(b.ref)}</div>
+      ${b.note ? `<div class="small">“${esc(b.note)}”</div>` : ''}
+      ${b.status === 'booked' ? `<div class="acts">${canClose ? `<button class="btn teal sm" data-act="done" data-id="${b.id}">Done +${b.points}</button><button class="btn ghost sm" data-act="noshow" data-id="${b.id}">No-show</button>` : ''}<button class="btn danger sm" data-act="dcancel" data-id="${b.id}">Cancel</button></div>` : ''}</div>`;
+  };
+  const lane = (br) => {
+    let h = '';
+    for (let i = 0; i < rows; i++) h += `<span class="tm" data-r="${i + 1}" data-span="1">${hm(s.open + i * step)}</span>`;
+    const mine = live.filter((x) => x.barberId === br.id), covered = new Set();
+    for (const b of mine) for (let k = 0; k < Math.ceil(b.mins / step); k++) covered.add(b.start + k * step);
+    for (const c of br.slots) {
+      if (covered.has(c.m) || c.s === 'booked') continue;
+      const r = rowOf(c.m);
+      if (c.s === 'blocked') h += `<button class="cell blocked" data-r="${r}" data-span="1" data-act="unblock" data-id="${c.block}" title="Free this time">Blocked · free it</button>`;
+      else if (c.s === 'past') h += `<span class="cell past" data-r="${r}" data-span="1"></span>`;
+      else h += `<button class="cell" data-r="${r}" data-span="1" data-act="block" data-b="${br.id}" data-m="${c.m}" title="Block for a walk-in or a break">+ Block</button>`;
+    }
+    for (const b of mine) if (b.start >= s.open && b.start + b.mins <= s.close) h += appt(b);
+    return h;
+  };
+  const outside = live.filter((b) => b.start < s.open || b.start + b.mins > s.close);
+  paint(`<div class="h-row"><div><p class="eyebrow">Shop desk</p><h1>${esc(dayLabel(deskDate, now.date))}${dayLabel(deskDate, now.date) === niceDate(deskDate) ? '' : `, ${esc(niceDate(deskDate))}`}</h1></div>
+      <div class="deskbar"><button class="iconbtn" data-act="dprev" aria-label="Previous day">‹</button><button class="btn ghost sm" data-act="dtoday">Today</button><button class="iconbtn" data-act="dnext" aria-label="Next day">›</button><input type="date" class="input date-in" id="dpick" value="${deskDate}" aria-label="Pick a day"></div></div>
+    <div class="figs">
+      <div class="fig"><b>${ov.today}</b><span>still to come today</span></div><div class="fig"><b>${ov.upcoming}</b><span>upcoming in total</span></div>
+      <div class="fig ${ov.awaiting ? 'hot' : ''}"><b>${ov.awaiting}</b><span>awaiting check-off</span></div><div class="fig"><b>${ov.customers}</b><span>customers</span></div>
+      <div class="fig"><b class="num">${esc(money(ov.revenue, cur))}</b><span>done this month</span></div><div class="fig ${ov.requests ? 'hot' : ''}"><b>${ov.requests}</b><span>reward requests</span></div></div>
+    <p class="mute small">${plural(live.filter((b) => b.status === 'booked').length, 'booking')} open. Mark cuts done (this gives the points) or no-show, cancel, or block a free time for a walk-in or a break.</p>
+    ${d.closed ? '<p class="tag warn">The shop is closed on this day.</p>' : ''}
+    ${outside.length ? `<div class="section"><h2>Outside current hours</h2><div class="lane">${outside.map((b) => appt(b).replace(/data-r="[^"]*"/, '')).join('')}</div></div>` : ''}
+    <div class="board section">${d.barbers.map((br) => `<div class="col"><div class="col-h"><span class="av">${esc(initials(br.name))}</span><h3>${esc(br.name)}</h3></div><div class="lane">${lane(br)}</div></div>`).join('') || '<p class="mute">No barbers are taking bookings. Add or edit one under Barbers.</p>'}</div>
+    ${off.length ? `<div class="section"><h2>Cancelled and no-shows</h2><div class="list cancelled-list">${off.map((b) => `<div class="item"><span class="grow"><strong>${esc(b.time)}</strong> ${esc(b.customer.name)} · ${esc(b.service)} with ${esc(b.barber)}</span>${tag(b)}</div>`).join('')}</div></div>` : ''}`);
+  for (const el of $$('[data-r]', V())) { const r = Number(el.dataset.r); if (r > 0) el.style.gridRow = `${r} / span ${el.dataset.span}`; }
+  $('#dpick').addEventListener('change', (e) => { if (e.target.value) { deskDate = e.target.value; VIEWS.today().catch(handle); } });
+};
+
+// ---------- customers and points ----------
+let custQ = '';
+VIEWS.customers = async () => {
+  paint(`<div class="h-row"><h1>Customers</h1></div>
+    <p class="mute">Loyalty balances and visit history. To edit details, reset a password or delete an account, use Users.</p>
+    <div class="filters"><input class="input" id="cq" type="search" placeholder="Search by name, phone or email" value="${esc(custQ)}" autocomplete="off"></div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Customer</th><th>Contact</th><th>Visits</th><th>Points</th><th></th></tr></thead><tbody id="cbody"></tbody></table></div>`);
+  let t;
+  $('#cq').addEventListener('input', (e) => { custQ = e.target.value; clearTimeout(t); t = setTimeout(() => listCustomers().catch(handle), 220); });
+  await listCustomers();
+};
+async function listCustomers() {
+  const { customers } = await api('GET', '/api/admin/customers?q=' + encodeURIComponent(custQ));
+  const b = $('#cbody'); if (!b) return;
+  b.innerHTML = customers.map((c) => `<tr><td><strong>${esc(c.name)}</strong></td><td class="small">${esc(c.email)}<br><span class="mute">${esc(c.phone)}</span></td>
+    <td class="num">${c.visits}</td><td class="num"><span class="tag teal">${c.balance} pts</span></td>
+    <td><div class="acts"><button class="btn ghost sm" data-act="cust" data-id="${c.id}">Open</button></div></td></tr>`).join('')
+    || `<tr><td colspan="5" class="mute center">${custQ ? 'No customer matches that.' : 'No customers yet.'}</td></tr>`;
+}
+async function openCustomer(id) {
+  const { customer: c, bookings, ledger } = await api('GET', `/api/admin/customers/${id}`);
+  const tag = (b) => `<span class="tag ${b.status === 'completed' ? 'ok' : b.status === 'booked' ? 'teal' : ''}">${STATUS[b.status]}</span>`;
+  openDialog(`<div class="in"><h2>${esc(c.name)}</h2><p class="mute">${esc(c.phone)} · ${esc(c.email)} · joined ${esc(niceDate(c.created_at.slice(0, 10)))}</p>
+    <p><b class="num">${c.balance}</b> points</p>
+    <form class="stack" id="fAdj"><div class="two"><label class="field">Add or remove points<input name="delta" type="number" required value="0" step="1"></label><label class="field">Reason<input name="reason" maxlength="80" value="Adjusted by admin"></label></div><p class="err" role="alert"></p><button class="btn go">Update points</button></form>
+    <h3>Bookings</h3><div class="list">${bookings.slice(0, 12).map((b) => `<div class="item"><span class="grow">${esc(niceDate(b.date))}, ${esc(b.time)} · ${esc(b.service)} with ${esc(b.barber)}</span>${tag(b)}</div>`).join('') || '<p class="mute">None yet.</p>'}</div>
+    <h3>Points</h3><div class="list">${ledger.slice(0, 12).map((x) => `<div class="item"><span class="grow">${esc(x.label)} <span class="dim small">${esc(when(x.at))}</span></span><strong>${x.delta > 0 ? '+' : ''}${x.delta}</strong></div>`).join('') || '<p class="mute">None yet.</p>'}</div>
+    <button class="btn ghost" data-close>Close</button></div>`);
+  const f = $('#fAdj');
+  f.addEventListener('submit', (e) => {
+    e.preventDefault();
+    busy(f.querySelector('button'), async () => { const r = await api('POST', `/api/admin/customers/${id}/points`, formData(f)); toast(`Balance is now ${r.balance}.`); await openCustomer(id); listCustomers().catch(handle); })
+      .catch((x) => { f.querySelector('.err').textContent = x.message; });
+  });
+}
+
+// ---------- reward requests ----------
+VIEWS.requests = async () => {
+  const { redemptions } = await api('GET', '/api/admin/redemptions');
+  const open = redemptions.filter((x) => x.status === 'asked'), done = redemptions.filter((x) => x.status !== 'asked');
+  paint(`<div class="h-row"><h1>Reward requests</h1></div>
+    <p class="mute">Customers show a code at the counter. Confirming takes the points from their balance.</p>
+    <div class="section"><h2>Waiting</h2><div class="list">${open.length ? open.map((x) => `<div class="item"><span class="code">${esc(x.code)}</span><span class="grow"><strong>${esc(x.reward)}</strong> · ${x.cost} pts<br><span class="mute small">${esc(x.name)} · ${esc(x.phone)} · has ${x.balance} pts</span></span>
+      <button class="btn go sm" data-act="grant" data-id="${x.id}" ${x.balance < x.cost ? 'disabled' : ''}>Confirm</button><button class="btn ghost sm" data-act="reject" data-id="${x.id}">Decline</button></div>`).join('') : '<p class="mute">No requests right now.</p>'}</div></div>
+    <div class="section"><h2>Recent</h2><div class="list">${done.slice(0, 30).map((x) => `<div class="item"><span class="grow"><strong>${esc(x.reward)}</strong> · ${esc(x.name)}<br><span class="mute small">${esc(when(x.at))}</span></span><span class="tag ${x.status === 'granted' ? 'ok' : ''}">${esc(x.status)}</span></div>`).join('') || '<p class="mute">Nothing yet.</p>'}</div></div>`);
+};
+
+// ---------- menu and rewards ----------
+let catalog = null;
+VIEWS.menu = async () => {
+  catalog = await api('GET', '/api/admin/catalog');
+  const c = catalog.shop.currency;
+  const hidden = (x) => x.active ? '<span class="tag ok">Shown</span>' : '<span class="tag">Hidden</span>';
+  paint(`<div class="h-row"><h1>Menu and rewards</h1></div>
+    <div class="h-row section"><h2>Services</h2><button class="btn go sm" data-act="editItem" data-k="services">Add service</button></div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Service</th><th>Price</th><th>Length</th><th>Points</th><th>Status</th><th></th></tr></thead><tbody>
+    ${catalog.services.map((x) => `<tr><td><strong>${esc(x.name)}</strong><br><span class="small mute">${esc(x.blurb || '')}</span></td><td class="num">${esc(money(x.price, c))}</td><td class="num">${x.mins} min</td><td class="num">${x.points}</td><td>${hidden(x)}</td>
+      <td><div class="acts"><button class="btn ghost sm" data-act="editItem" data-k="services" data-id="${x.id}">Edit</button></div></td></tr>`).join('') || '<tr><td colspan="6" class="mute center">No services yet.</td></tr>'}
+    </tbody></table></div>
+    <div class="h-row section"><h2>Rewards</h2><button class="btn go sm" data-act="editItem" data-k="rewards">Add reward</button></div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Reward</th><th>Points needed</th><th>Status</th><th></th></tr></thead><tbody>
+    ${catalog.rewards.map((x) => `<tr><td><strong>${esc(x.name)}</strong></td><td class="num">${x.cost}</td><td>${hidden(x)}</td>
+      <td><div class="acts"><button class="btn ghost sm" data-act="editItem" data-k="rewards" data-id="${x.id}">Edit</button></div></td></tr>`).join('') || '<tr><td colspan="4" class="mute center">No rewards yet.</td></tr>'}
+    </tbody></table></div>`);
+};
+function itemDialog(k, id) {
+  const x = catalog[k].find((y) => y.id === id) || { active: 1 }, isNew = !id;
+  const F = (n, l, v, a = '') => `<label class="field">${l}<input name="${n}" value="${esc(v ?? '')}" ${a}></label>`;
+  const body = k === 'services'
+    ? `${F('name', 'Service', x.name, 'required maxlength="60"')}${F('blurb', 'Description', x.blurb, 'maxlength="160"')}
+      <div class="two"><label class="field">Minutes<select name="mins">${[30, 60, 90, 120, 150, 180, 210, 240].map((m) => `<option ${m === (x.mins || 30) ? 'selected' : ''}>${m}</option>`).join('')}</select></label>${F('price', 'Price', x.price ?? 0, 'type="number" min="0" required')}</div>
+      ${F('points', 'Points earned', x.points ?? 0, 'type="number" min="0" required')}`
+    : `${F('name', 'Reward', x.name, 'required maxlength="60"')}${F('cost', 'Points needed', x.cost ?? 100, 'type="number" min="1" required')}`;
+  openDialog(`<form class="stack" id="fItem"><h2>${isNew ? 'Add' : 'Edit'} ${k === 'services' ? 'service' : 'reward'}</h2>${body}
+    <label class="check"><input type="checkbox" name="active" ${x.active ? 'checked' : ''}> Show to customers</label>
+    <p class="err" role="alert"></p><div class="row"><button class="btn go">Save</button><button type="button" class="btn ghost" data-close>Cancel</button></div></form>`);
+  const f = $('#fItem');
+  f.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const d = formData(f);
+    if (k === 'services') d.mins = Number(d.mins);
+    busy(f.querySelector('button.go'), async () => {
+      await api(isNew ? 'POST' : 'PATCH', `/api/admin/${k}${isNew ? '' : '/' + id}`, d);
+      closeDialog(); toast('Saved.'); await VIEWS.menu();
+    }).catch((x2) => { f.querySelector('.err').textContent = x2.message; });
+  });
+}
+
 // ---------- bookings ----------
 let bFrom = null, bTo = null;
 VIEWS.bookings = async () => {
@@ -229,7 +371,7 @@ VIEWS.bookings = async () => {
 VIEWS.shop = async () => {
   const { shop } = await api('GET', '/api/admin/shop');
   paint(`<div class="h-row"><h1>Shop settings</h1></div><form class="card stack" id="fShop">${shopForm(shop)}<button class="btn go">Save</button></form>`);
-  $('#fShop').addEventListener('submit', (e) => { e.preventDefault(); const f = e.target; busy(f.querySelector('button.go'), async () => { await api('PUT', '/api/admin/shop', readShopForm(f)); toast('Saved.'); }).catch(handle); });
+  $('#fShop').addEventListener('submit', (e) => { e.preventDefault(); const f = e.target; busy(f.querySelector('button.go'), async () => { await api('PUT', '/api/admin/shop', readShopForm(f)); deskShop = null; toast('Saved.'); }).catch(handle); });
 };
 
 // ---------- audit ----------
@@ -272,6 +414,20 @@ V().addEventListener('click', async (e) => {
       case 'newUser': await userDialog(null); break;
       case 'editUser': await userDialog(u); break;
       case 'pwUser': pwDialog(u); break;
+      case 'dprev': deskDate = addDays(deskDate, -1); await VIEWS.today(); break;
+      case 'dnext': deskDate = addDays(deskDate, 1); await VIEWS.today(); break;
+      case 'dtoday': deskDate = null; await VIEWS.today(); break;
+      case 'done': case 'noshow': {
+        t.disabled = true;
+        const r = await api('POST', `/api/admin/bookings/${id}/status`, { status: t.dataset.act === 'done' ? 'completed' : 'noshow' });
+        toast(t.dataset.act === 'done' ? `Marked done. ${plural(r.points, 'point')} added.` : 'Marked as no-show.'); await VIEWS.today(); break;
+      }
+      case 'dcancel': if (await confirmBox('Cancel this booking?', 'The customer is told, and the time opens up again.', 'Yes, cancel', true)) { await api('POST', `/api/admin/bookings/${id}/cancel`); toast('Cancelled.'); await VIEWS.today(); } break;
+      case 'block': t.disabled = true; await api('POST', '/api/admin/blocks', { barberId: Number(t.dataset.b), date: deskDate, start: Number(t.dataset.m), mins: deskShop.step }); toast(`Blocked ${hm(Number(t.dataset.m))}.`); await VIEWS.today(); break;
+      case 'unblock': t.disabled = true; await api('DELETE', `/api/admin/blocks/${id}`); toast('Time freed.'); await VIEWS.today(); break;
+      case 'cust': await openCustomer(id); break;
+      case 'grant': case 'reject': t.disabled = true; await api('POST', `/api/admin/redemptions/${id}/${t.dataset.act}`); toast(t.dataset.act === 'grant' ? 'Reward confirmed.' : 'Request declined.'); await VIEWS.requests(); break;
+      case 'editItem': itemDialog(t.dataset.k, id || null); break;
       case 'bcancel': if (await confirmBox('Cancel this booking?', 'Let the customer know.', 'Yes, cancel', true)) { await api('POST', `/api/admin/bookings/${id}/cancel`); toast('Cancelled.'); await VIEWS.bookings(); } break;
     }
   } catch (x) { handle(x); }

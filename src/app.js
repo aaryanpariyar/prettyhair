@@ -28,6 +28,8 @@ export function loadConfig(env = process.env) {
     secure: env.COOKIE_SECURE ? env.COOKIE_SECURE === '1' || env.COOKIE_SECURE === 'true' : production,
     trustProxy: env.TRUST_PROXY === '1' || env.TRUST_PROXY === 'true',
     origin: normalOrigin(env.PUBLIC_ORIGIN),
+    // Optional separate address for the admin panel, e.g. admin.example.com. When set, the panel lives only there.
+    adminHost: normalOrigin(env.ADMIN_HOST),
     production,
   };
 }
@@ -48,6 +50,17 @@ class Events {
   }
   send(raw) { for (const c of this.clients) c.res.write(raw); }
   emit(type, data) { this.send(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`); }
+}
+
+// With a separate admin domain, the public site hides the admin panel and the admin domain serves nothing else.
+const isAdminPath = (p) => p === '/admin' || p === '/admin.html' || p === '/js/admin.js' || p.startsWith('/api/admin/');
+const adminHostAllows = (p) => isAdminPath(p) || p === '/' || p === '/robots.txt' || p === '/api/health'
+  || /^\/(css|js|img)\//.test(p) || /^\/[\w-]+\.(png|svg|ico)$/.test(p);
+
+function notFound(res, pathname) {
+  if (pathname.startsWith('/api/')) return sendJson(res, 404, { error: 'Not found.' });
+  res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+  res.end('<!doctype html><meta charset="utf-8"><title>Not found</title><p>Page not found. <a href="/">Go home</a></p>');
 }
 
 export function createApp(config = loadConfig()) {
@@ -103,15 +116,20 @@ export function createApp(config = loadConfig()) {
     return req.socket.remoteAddress || '';
   };
 
+  // The address the visitor typed, as "host" or "host:port". Only the Host header is used: Caddy and the nginx config
+  // pass it through as-is, while X-Forwarded-Host could be supplied by the visitor and smuggle admin requests onto the public site.
+  const requestHost = (req) => String(req.headers.host || '').trim().toLowerCase();
+
   // Cross-site requests are refused for anything that changes data.
-  function sameOrigin(req) {
+  function sameOrigin(req, onAdminHost) {
     const origin = req.headers.origin;
     if (origin && origin !== 'null') {
       let host;
       try { host = new URL(origin).host.toLowerCase(); } catch { return false; }
       // A browser cannot fake Origin or Host, so a match on any of these means the request came from this site.
-      const ok = new Set([config.origin, String(req.headers.host || '').toLowerCase()]);
-      if (config.trustProxy) for (const h of String(req.headers['x-forwarded-host'] || '').split(',')) ok.add(h.trim().toLowerCase());
+      // The admin domain only trusts itself: the public site sits on the same registrable domain, so SameSite cookies alone would not separate them.
+      const ok = onAdminHost ? new Set([config.adminHost]) : new Set([config.origin, String(req.headers.host || '').toLowerCase()]);
+      if (config.trustProxy && !onAdminHost) for (const h of String(req.headers['x-forwarded-host'] || '').split(',')) ok.add(h.trim().toLowerCase());
       ok.delete('');
       if (ok.has(host)) return true;
       console.warn(`Refused cross-site request from ${origin} (site address: ${[...ok].join(', ') || 'unknown'}). If this is your own site, set PUBLIC_ORIGIN=https://${host}`);
@@ -129,11 +147,21 @@ export function createApp(config = loadConfig()) {
     const url = new URL(req.url, 'http://x');
     const pathname = url.pathname;
     const ip = clientIp(req);
+    const onAdminHost = !!config.adminHost && requestHost(req) === config.adminHost;
+
+    if (config.adminHost) {
+      const blocked = onAdminHost ? !adminHostAllows(pathname) : isAdminPath(pathname);
+      if (blocked) return notFound(res, pathname);
+      if (onAdminHost) {
+        if (pathname === '/admin' || pathname === '/admin.html') { res.writeHead(301, { Location: '/' }); return res.end(); }
+        if (pathname === '/robots.txt') { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('User-agent: *\nDisallow: /\n'); }
+        if (pathname === '/' && serveStatic(req, res, config.publicDir, '/admin')) return;
+      }
+    }
 
     if (!pathname.startsWith('/api/')) {
       if (serveStatic(req, res, config.publicDir, pathname)) return;
-      res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
-      return res.end('<!doctype html><meta charset="utf-8"><title>Not found</title><p>Page not found. <a href="/">Go home</a></p>');
+      return notFound(res, pathname);
     }
 
     if (pathname === '/api/events' && req.method === 'GET') {
@@ -150,7 +178,7 @@ export function createApp(config = loadConfig()) {
     if (!global.ok) { res.setHeader('Retry-After', global.retryAfter); return sendJson(res, 429, { error: 'Too many requests. Slow down a little.' }); }
 
     const mutating = req.method !== 'GET' && req.method !== 'HEAD';
-    if (mutating && !sameOrigin(req)) return sendJson(res, 403, { error: 'Cross-site request refused.' });
+    if (mutating && !sameOrigin(req, onAdminHost)) return sendJson(res, 403, { error: 'Cross-site request refused.' });
 
     const ctx = { req, res, ip, params, query: url.searchParams, body: {}, user: null, session: null, app };
     if (route.opts.auth) {

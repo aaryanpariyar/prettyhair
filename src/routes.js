@@ -116,7 +116,7 @@ export function registerRoutes(app) {
     return b;
   }
   function canStaffTouch(user, b) {
-    if (user.role === 'owner') return true;
+    if (user.role === 'owner' || user.role === 'admin') return true;
     if (user.role === 'barber' && user.barberId === b.barber_id) return true;
     throw new HttpError(403, 'That booking belongs to another barber.');
   }
@@ -447,8 +447,11 @@ export function registerRoutes(app) {
   // ======================= staff (owner + barbers) =======================
   const STAFF_AUTH = { auth: 'app', roles: STAFF };
   const OWNER = { auth: 'app', roles: ['owner'] };
+  const ADMIN = { auth: 'admin' };
+  // The admin panel runs the whole shop too: each owner or staff route is also served under /api/admin on the admin sign-in.
+  const shared = (method, appPath, guard, adminPath, handler) => { r.add(method, appPath, guard, handler); r.add(method, adminPath, ADMIN, handler); };
 
-  r.add('GET', '/api/staff/day', STAFF_AUTH, (ctx) => {
+  shared('GET', '/api/staff/day', STAFF_AUTH, '/api/admin/day', (ctx) => {
     const s = shop(), date = ctx.query.get('date') || shopNow(s.tz).date;
     if (!isDate(date)) throw bad('Pick a valid day.');
     const own = ctx.user.role === 'barber';
@@ -465,7 +468,7 @@ export function registerRoutes(app) {
     };
   });
 
-  r.add('POST', '/api/bookings/:id/status', STAFF_AUTH, (ctx) => {
+  shared('POST', '/api/bookings/:id/status', STAFF_AUTH, '/api/admin/bookings/:id/status', (ctx) => {
     const b = getBooking(ctx.params.id), s = shop();
     canStaffTouch(ctx.user, b);
     const status = ctx.body.status;
@@ -485,7 +488,7 @@ export function registerRoutes(app) {
     return { ok: true, points: status === 'completed' ? b.points : 0 };
   });
 
-  r.add('POST', '/api/blocks', STAFF_AUTH, (ctx) => {
+  shared('POST', '/api/blocks', STAFF_AUTH, '/api/admin/blocks', (ctx) => {
     const s = shop();
     const barberId = int(ctx.body.barberId, 'Barber', { min: 1 });
     if (ctx.user.role === 'barber' && barberId !== ctx.user.barberId) throw new HttpError(403, 'You can only block your own times.');
@@ -504,7 +507,7 @@ export function registerRoutes(app) {
     return { id };
   });
 
-  r.add('DELETE', '/api/blocks/:id', STAFF_AUTH, (ctx) => {
+  shared('DELETE', '/api/blocks/:id', STAFF_AUTH, '/api/admin/blocks/:id', (ctx) => {
     const b = q('SELECT * FROM blocks WHERE id = ?').get(int(ctx.params.id, 'Block', { min: 1 }));
     if (!b) throw notFound();
     if (ctx.user.role === 'barber' && b.barber_id !== ctx.user.barberId) throw new HttpError(403, 'You can only free your own times.');
@@ -515,7 +518,7 @@ export function registerRoutes(app) {
   });
 
   // ======================= owner =======================
-  r.add('GET', '/api/owner/overview', OWNER, () => {
+  shared('GET', '/api/owner/overview', OWNER, '/api/admin/today', () => {
     const s = shop(), now = shopNow(s.tz), month = now.date.slice(0, 7);
     const one = (sql, ...a) => q(sql).get(...a).n;
     return {
@@ -529,7 +532,7 @@ export function registerRoutes(app) {
     };
   });
 
-  r.add('GET', '/api/owner/catalog', OWNER, () => ({
+  shared('GET', '/api/owner/catalog', OWNER, '/api/admin/catalog', () => ({
     shop: shop(),
     barbers: q(`SELECT b.*, u.email AS login FROM barbers b LEFT JOIN users u ON u.id = b.user_id WHERE b.removed = 0 ORDER BY b.active DESC, b.sort, b.id`).all(),
     services: q('SELECT * FROM services ORDER BY active DESC, sort, id').all(),
@@ -627,7 +630,7 @@ export function registerRoutes(app) {
     points: body.points !== undefined ? int(body.points, 'Points', { min: 0, max: 10_000 }) : cur.points,
     active: body.active !== undefined ? (bool(body.active) ? 1 : 0) : cur.active ?? 1,
   });
-  r.add('POST', '/api/owner/services', OWNER, (ctx) => {
+  shared('POST', '/api/owner/services', OWNER, '/api/admin/services', (ctx) => {
     const f = svcFields(ctx.body);
     if (f.mins % 30) throw bad('Minutes must be a multiple of 30.');
     if ([f.mins, f.price, f.points].some((x) => x === undefined)) throw bad('Fill in minutes, price and points.');
@@ -637,7 +640,7 @@ export function registerRoutes(app) {
     events.emit('shop', {});
     return { id };
   });
-  r.add('PATCH', '/api/owner/services/:id', OWNER, (ctx) => {
+  shared('PATCH', '/api/owner/services/:id', OWNER, '/api/admin/services/:id', (ctx) => {
     const cur = q('SELECT * FROM services WHERE id = ?').get(int(ctx.params.id, 'Service', { min: 1 }));
     if (!cur) throw notFound();
     const f = svcFields(ctx.body, cur);
@@ -648,13 +651,13 @@ export function registerRoutes(app) {
     return { ok: true };
   });
 
-  r.add('POST', '/api/owner/rewards', OWNER, (ctx) => {
+  shared('POST', '/api/owner/rewards', OWNER, '/api/admin/rewards', (ctx) => {
     const name = str(ctx.body.name, 'Reward', { max: 60 }), cost = int(ctx.body.cost, 'Points needed', { min: 1, max: 100_000 });
     const id = Number(q('INSERT INTO rewards (name, cost) VALUES (?, ?)').run(name, cost).lastInsertRowid);
     audit(ctx, 'reward.created', `#${id} ${name}`);
     return { id };
   });
-  r.add('PATCH', '/api/owner/rewards/:id', OWNER, (ctx) => {
+  shared('PATCH', '/api/owner/rewards/:id', OWNER, '/api/admin/rewards/:id', (ctx) => {
     const cur = q('SELECT * FROM rewards WHERE id = ?').get(int(ctx.params.id, 'Reward', { min: 1 }));
     if (!cur) throw notFound();
     const name = ctx.body.name !== undefined ? str(ctx.body.name, 'Reward', { max: 60 }) : cur.name;
@@ -665,7 +668,7 @@ export function registerRoutes(app) {
     return { ok: true };
   });
 
-  r.add('GET', '/api/owner/customers', OWNER, (ctx) => {
+  shared('GET', '/api/owner/customers', OWNER, '/api/admin/customers', (ctx) => {
     const term = str(ctx.query.get('q') || '', 'Search', { max: 60, required: false });
     const like = '%' + term.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
     const rows = q(`SELECT u.id, u.name, u.email, u.phone, u.created_at,
@@ -677,7 +680,7 @@ export function registerRoutes(app) {
     return { customers: rows };
   });
 
-  r.add('GET', '/api/owner/customers/:id', OWNER, (ctx) => {
+  shared('GET', '/api/owner/customers/:id', OWNER, '/api/admin/customers/:id', (ctx) => {
     const u = q("SELECT id, name, email, phone, created_at FROM users WHERE id = ? AND role = 'customer'").get(int(ctx.params.id, 'Customer', { min: 1 }));
     if (!u) throw notFound();
     return {
@@ -687,7 +690,7 @@ export function registerRoutes(app) {
     };
   });
 
-  r.add('POST', '/api/owner/customers/:id/points', OWNER, (ctx) => {
+  shared('POST', '/api/owner/customers/:id/points', OWNER, '/api/admin/customers/:id/points', (ctx) => {
     const u = q("SELECT id, name FROM users WHERE id = ? AND role = 'customer'").get(int(ctx.params.id, 'Customer', { min: 1 }));
     if (!u) throw notFound();
     const delta = int(ctx.body.delta, 'Points', { min: -100_000, max: 100_000 });
@@ -699,13 +702,13 @@ export function registerRoutes(app) {
     return { balance: balance(u.id) };
   });
 
-  r.add('GET', '/api/owner/redemptions', OWNER, () => ({
+  shared('GET', '/api/owner/redemptions', OWNER, '/api/admin/redemptions', () => ({
     redemptions: q(`SELECT r.id, r.code, r.reward, r.cost, r.status, r.created_at AS at, u.id AS customerId, u.name, u.phone,
       (SELECT COALESCE(SUM(delta), 0) FROM points p WHERE p.customer_id = u.id) AS balance
       FROM redemptions r JOIN users u ON u.id = r.customer_id ORDER BY (r.status = 'asked') DESC, r.id DESC LIMIT 100`).all(),
   }));
 
-  r.add('POST', '/api/owner/redemptions/:id/:decision', OWNER, (ctx) => {
+  shared('POST', '/api/owner/redemptions/:id/:decision', OWNER, '/api/admin/redemptions/:id/:decision', (ctx) => {
     const decision = ctx.params.decision;
     if (!['grant', 'reject'].includes(decision)) throw notFound();
     const x = q("SELECT * FROM redemptions WHERE id = ?").get(int(ctx.params.id, 'Request', { min: 1 }));
@@ -723,7 +726,6 @@ export function registerRoutes(app) {
   });
 
   // ======================= admin panel =======================
-  const ADMIN = { auth: 'admin' };
 
   r.add('POST', '/api/admin/login', (ctx) => login(ctx, 'admin'));
   r.add('POST', '/api/admin/logout', ADMIN, (ctx) => { sessions.destroy(ctx.res, ctx, 'admin'); audit(ctx, 'admin.logout'); });
