@@ -8,7 +8,7 @@ One small Node.js server with **no third-party packages**: it uses Node's built-
 | `/login`, `/register` | Customers, barbers, shop owner | One sign-in page for the shop site |
 | `/app` | Customer | Book (barber → service → day → time), visits, loyalty card and rewards, profile |
 | `/app` | Barber | Their own day: appointments, mark done or no-show, block times |
-| `/app` | Owner | Desk for all chairs, customers and points, reward requests, barbers, menu, rewards, shop hours |
+| `/app` | Owner | Desk for all chairs, customers and points, reward requests, Growth (money report, deals and promo codes, gift cards), barbers, menu, rewards, shop hours |
 | `/admin`, or its own domain | Admin | A separate sign-in that runs the whole shop: today's desk for every chair (mark done or no-show, block times, cancel), all bookings, customers and points, reward requests, barbers (add, edit, remove, restore), menu and rewards, users and roles (add, edit, delete, reset passwords, sign out), shop settings, audit log, backups |
 
 Taken slots show as **Booked** to everyone, live: other people's pages update within a second, with no reload. Nobody but staff ever sees who booked.
@@ -76,6 +76,20 @@ Every signed-in user has a **bell** in the app with their notifications. On top 
 
 Barbers only get notifications once their barber profile has a login (Shop → Barbers → Edit, or Admin → Users).
 
+## Features that bring in money
+
+All of these are run by the owner under **Growth** in the app (and by admin under **Growth** in the admin panel).
+
+| Feature | What it does |
+|---|---|
+| **Automatic deals** | Discounts with no code for chosen days, hours, dates or services (e.g. 20% off Tue–Thu mornings). They show on the website under Offers, are tagged on matching times in the booking screen, and apply by themselves. Use them to fill quiet hours. |
+| **Promo codes** | Codes typed in at booking (percent or amount off), for social media, flyers or a first-visit welcome offer. Each customer can use a code once, and a code can stop after a set number of uses. If an automatic deal is better, the customer gets that one instead. Bookings keep the menu price, the discount and the deal used. |
+| **Referrals** | Every customer gets an invite link under Rewards (`/register?ref=CODE`). When the friend's first visit is marked done, both get bonus points (Shop settings → Referral bonus, 0 turns it off), and the inviter gets a notification. |
+| **Gift cards** | Sold at the counter: the owner makes a card (code like `ABCD-EFGH`), takes payment from it on later visits, and can cancel it. Anyone can check a balance on the website. The report shows how much is sold and how much is still owed. |
+| **Waitlist** | On a full day, customers can wait for one barber or any barber. When a time frees up (cancellation, no-show, unblock), everyone waiting for that day gets a notification that opens the booking screen on that day. Staff see how many are waiting on the desk. |
+| **Money report** | Per month: money taken, average per visit, money booked ahead, money lost to no-shows, returning customers, new and invited sign-ups, takings by barber, service and day, deals used, best customers, six-month trend. |
+| **Book again** | One tap on a past visit rebooks the same barber and service. |
+
 ## Security
 
 - **Passwords**: scrypt (N=2^15) with a random salt per user. A login with an unknown email takes as long as a wrong password. At least 10 characters with letters and numbers.
@@ -97,5 +111,6 @@ src/db.js            schema and seed (Iris Salon, Rajan / Suman / Bikash, menu, 
 src/security.js      hashing, tokens, rate limiter, input validation
 public/              website, app, admin panel (plain HTML/CSS/JS modules)
 test/api.test.js     end-to-end tests: double booking, CSRF, roles, lockout, points
+test/growth.test.js  deals, promo codes, referrals, waitlist, gift cards, money report
 deploy/              Caddy, nginx, systemd and backup cron
 ```

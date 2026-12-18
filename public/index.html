@@ -31,7 +31,7 @@
   <div class="wrap nav-in">
     <a class="brand" href="/" aria-label="Iris Salon home"><span class="mini-pole" aria-hidden="true"></span><span data-shop-name>Iris Salon</span></a>
     <nav class="links" aria-label="Sections">
-      <a href="#services">Services</a><a href="#barbers">Barbers</a><a href="#rewards">Rewards</a><a href="#get-app">App</a><a href="#visit">Visit</a>
+      <a href="#services">Services</a><a href="#barbers">Barbers</a><a href="#rewards">Rewards</a><a href="#offers">Offers</a><a href="#get-app">App</a><a href="#visit">Visit</a>
     </nav>
     <div class="row nav-cta">
       <button class="btn ghost sm nav-app" data-install hidden>Get the app</button>
@@ -103,6 +103,27 @@
         <div id="combBox"></div>
         <p class="small" id="nextOut">&nbsp;</p>
       </div>
+    </div>
+  </div>
+</section>
+
+<section class="sec alt" id="offers">
+  <div class="wrap">
+    <div class="sec-head reveal"><p class="eyebrow">Offers</p><h2>Deals and gift cards</h2><p class="mute">Book at the right time and pay less. Or give someone a fresh cut.</p></div>
+    <div class="deal-grid" id="dealGrid"></div>
+    <div class="gift-grid">
+      <div class="gift-promo reveal tilt">
+        <span class="small">Gift card</span>
+        <b>A fresh cut,<br>wrapped.</b>
+        <p>Any amount, for birthdays, festivals or just because. Buy one at the counter<span id="giftPhone"></span>. The code works on any service.</p>
+      </div>
+      <form class="card stack gift-check reveal" id="fGiftCheck" novalidate>
+        <h3>Check a gift card</h3>
+        <label class="field">Gift card code<input name="code" required maxlength="12" placeholder="ABCD-EFGH" autocapitalize="characters" autocomplete="off" spellcheck="false"></label>
+        <p class="err" role="alert"></p>
+        <p class="gift-out" id="giftOut" aria-live="polite"></p>
+        <button class="btn go">Check balance</button>
+      </form>
     </div>
   </div>
 </section>

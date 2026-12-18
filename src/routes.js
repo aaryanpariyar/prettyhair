@@ -33,7 +33,7 @@ export function registerRoutes(app) {
       name: s.name, tagline: s.tagline, address: s.address, phone: s.phone, email: s.email,
       open: s.open_min, close: s.close_min, closedDays: JSON.parse(s.closed_days), tz: s.tz, currency: s.currency,
       step: s.step_min, bookingDays: s.booking_days, cancelHours: s.cancel_hours, maxUpcoming: s.max_upcoming,
-      notice: s.notice, paused: !!s.paused, remindDays: s.remind_days,
+      notice: s.notice, paused: !!s.paused, remindDays: s.remind_days, refPoints: s.ref_points,
     };
   }
 
@@ -76,6 +76,117 @@ export function registerRoutes(app) {
   }
   const slotsChanged = (barberId, date) => events.emit('slots', { barberId, date });
 
+  // Start times on one day where a service of this length still fits in a row of free slots.
+  function freeStarts(s, barberId, date, mins, taken = null) {
+    if (s.closedDays.includes(dow(date))) return [];
+    const now = shopNow(s.tz);
+    taken ??= new Set(q('SELECT minute FROM slots WHERE barber_id = ? AND date = ?').all(barberId, date).map((x) => x.minute));
+    const out = [];
+    for (let m = s.open; m + mins <= s.close; m += s.step) {
+      if (date < now.date || (date === now.date && m <= now.min + 10)) continue;
+      if (stepsOf(s, m, mins).every((x) => !taken.has(x))) out.push(m);
+    }
+    return out;
+  }
+
+  // ---------- waitlist: a time opened up, so tell the people waiting for that day ----------
+  const niceDay = (d) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-GB', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' });
+  function waitlistCheck(barberId, date) {
+    const s = shop();
+    if (date < shopNow(s.tz).date) return;
+    const barber = q('SELECT * FROM barbers WHERE id = ?').get(barberId);
+    if (!barber || !barber.active || barber.removed) return;
+    const rows = q(`SELECT w.*, sv.mins, sv.name AS svc FROM waitlist w JOIN services sv ON sv.id = w.service_id
+      WHERE w.date = ? AND w.notified_at IS NULL AND (w.barber_id IS NULL OR w.barber_id = ?) ORDER BY w.id`).all(date, barberId);
+    for (const w of rows) {
+      const starts = freeStarts(s, barberId, date, w.mins);
+      if (!starts.length) continue;
+      if (!q("UPDATE waitlist SET notified_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? AND notified_at IS NULL").run(w.id).changes) continue;
+      const times = starts.slice(0, 3).map(hm).join(', ') + (starts.length > 3 ? ' and more' : '');
+      notifier.notify(w.customer_id, {
+        title: 'A chair just opened ✂️',
+        body: `${barber.name} is free on ${niceDay(date)} at ${times} for your ${w.svc}. First to book gets it.`,
+        url: `/app#book?b=${barberId}&s=${w.service_id}&d=${date}`,
+      });
+    }
+  }
+  // Slots were given back (cancel, no-show, unblock): update live pages and ping the waitlist.
+  const freed = (barberId, date) => { slotsChanged(barberId, date); fire(() => waitlistCheck(barberId, date)); };
+
+  // ---------- deals and promo codes ----------
+  const DOW_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const promoUses = (id) => q("SELECT COUNT(*) AS n FROM bookings WHERE promo_id = ? AND status != 'cancelled'").get(id).n;
+  const discountOf = (p, price) => Math.max(0, Math.min(price, p.kind === 'percent' ? Math.round((price * p.value) / 100) : p.value));
+  const isNewCustomer = (uid) => !q("SELECT 1 FROM bookings WHERE customer_id = ? AND status IN ('booked','completed')").get(uid);
+
+  // Why a promo does not apply, or '' when it does. date/start may be missing while the customer is still choosing.
+  function promoProblem(p, { svc, date, start, uid }) {
+    if (!p.active) return 'That code is not active.';
+    const s = shop(), today = shopNow(s.tz).date;
+    if (p.ends && (date || today) > p.ends) return 'That code has expired.';
+    if (p.starts && date && date < p.starts) return `That code starts on ${niceDay(p.starts)}.`;
+    if (p.service_id && svc && p.service_id !== svc.id) return `That code is only for ${q('SELECT name FROM services WHERE id = ?').get(p.service_id)?.name || 'another service'}.`;
+    const days = JSON.parse(p.days || '[]');
+    if (date && days.length && !days.includes(dow(date))) return `That code works on ${days.map((d) => DOW_NAMES[d]).join(', ')} only.`;
+    if (start != null && p.from_min != null && start < p.from_min) return `That code works from ${hm(p.from_min)}${p.to_min != null ? ` to ${hm(p.to_min)}` : ''}.`;
+    if (start != null && p.to_min != null && start >= p.to_min) return `That code works ${p.from_min != null ? `from ${hm(p.from_min)} ` : ''}until ${hm(p.to_min)}.`;
+    if (p.max_uses && promoUses(p.id) >= p.max_uses) return 'That code has been fully used.';
+    if (uid && p.code && q("SELECT 1 FROM bookings WHERE promo_id = ? AND customer_id = ? AND status != 'cancelled'").get(p.id, uid)) return 'You have already used that code.';
+    if (uid && p.first_visit && !isNewCustomer(uid)) return 'That one is for first visits only.';
+    return '';
+  }
+
+  // The best price for this booking: the larger of any automatic deal and the typed code.
+  function pricing(svc, date, start, uid, rawCode) {
+    let best = null;
+    for (const p of q('SELECT * FROM promos WHERE active = 1 AND code IS NULL').all()) {
+      if (promoProblem(p, { svc, date, start, uid })) continue;
+      const d = discountOf(p, svc.price);
+      if (d > 0 && (!best || d > best.discount)) best = { promo: p, discount: d };
+    }
+    let codeError = '';
+    const code = typeof rawCode === 'string' ? rawCode.trim().slice(0, 30) : '';
+    if (code) {
+      const p = q('SELECT * FROM promos WHERE code = ?').get(code);
+      codeError = !p ? 'That code is not valid.' : promoProblem(p, { svc, date, start, uid });
+      if (!codeError) {
+        const d = discountOf(p, svc.price);
+        if (!best || d > best.discount) best = { promo: p, discount: d };
+        else codeError = `A better deal (${best.promo.name}) is already applied.`;
+      }
+    }
+    return {
+      list: svc.price, discount: best?.discount || 0, price: svc.price - (best?.discount || 0),
+      promoId: best?.promo.id ?? null, label: best ? (best.promo.code ? `${best.promo.name} (${best.promo.code.toUpperCase()})` : best.promo.name) : '', codeError,
+    };
+  }
+
+  const publicDeal = (p) => ({ id: p.id, name: p.name, kind: p.kind, value: p.value, serviceId: p.service_id, days: JSON.parse(p.days || '[]'),
+    from: p.from_min, to: p.to_min, starts: p.starts, ends: p.ends, firstVisit: !!p.first_visit });
+
+  // ---------- referrals ----------
+  function refCode(uid) {
+    const u = q('SELECT ref_code FROM users WHERE id = ?').get(uid);
+    if (u?.ref_code) return u.ref_code;
+    let code;
+    do { code = shortCode(7); } while (q('SELECT 1 FROM users WHERE ref_code = ?').get(code));
+    q('UPDATE users SET ref_code = ? WHERE id = ?').run(code, uid);
+    return code;
+  }
+  // Runs inside the "visit completed" transaction. Returns who to tell afterwards.
+  function payReferral(customerId, staffId) {
+    const pts = shop().refPoints;
+    const u = q('SELECT id, name, referred_by, ref_paid FROM users WHERE id = ?').get(customerId);
+    if (!pts || !u?.referred_by || u.ref_paid) return null;
+    const friend = q("SELECT id, name FROM users WHERE id = ? AND role = 'customer' AND active = 1").get(u.referred_by);
+    q('UPDATE users SET ref_paid = 1 WHERE id = ?').run(u.id);
+    if (!friend) return null;
+    const ins = q("INSERT INTO points (customer_id, delta, kind, label, created_by) VALUES (?, ?, 'adjust', ?, ?)");
+    ins.run(u.id, pts, `Welcome bonus: invited by ${friend.name.split(' ')[0]}`, staffId);
+    ins.run(friend.id, pts, `Referral bonus: ${u.name.split(' ')[0]} had their first cut`, staffId);
+    return { friendId: friend.id, newName: u.name.split(' ')[0], pts };
+  }
+
   function grid(s, barberId, date, staffView) {
     const now = shopNow(s.tz);
     const taken = new Map(q('SELECT minute, booking_id, block_id FROM slots WHERE barber_id = ? AND date = ?').all(barberId, date).map((x) => [x.minute, x]));
@@ -102,6 +213,7 @@ export function registerRoutes(app) {
     return {
       id: b.id, ref: b.ref, date: b.date, start: b.start_min, time: hm(b.start_min), mins: b.mins, end: hm(b.start_min + b.mins),
       service: b.service, serviceId: b.service_id, barberId: b.barber_id, barber: b.barber_name, price: b.price, points: b.points,
+      listPrice: b.list_price ?? b.price, discount: b.discount || 0, promo: b.promo_label || '',
       status: b.status, note: b.note, createdAt: b.created_at,
       ...(b.customer_name !== undefined ? { customer: { id: b.customer_id, name: b.customer_name, phone: b.customer_phone, email: b.customer_email } } : {}),
     };
@@ -126,7 +238,7 @@ export function registerRoutes(app) {
       q("UPDATE bookings SET status = 'cancelled', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(b.id);
       q('DELETE FROM slots WHERE booking_id = ?').run(b.id);
     });
-    slotsChanged(b.barber_id, b.date);
+    freed(b.barber_id, b.date);
   }
 
   function publicUser(u) {
@@ -186,12 +298,13 @@ export function registerRoutes(app) {
         q('DELETE FROM slots WHERE booking_id = ?').run(b.id);
       }
       q("UPDATE redemptions SET status = 'cancelled' WHERE customer_id = ? AND status = 'asked'").run(uid);
+      q('DELETE FROM waitlist WHERE customer_id = ?').run(uid);
       q('UPDATE barbers SET user_id = NULL WHERE user_id = ?').run(uid);
       q(`UPDATE users SET name = 'Deleted user', email = ?, phone = '', active = 0, password_hash = ?, must_change_password = 0 WHERE id = ?`)
         .run(`deleted-${uid}-${crypto.randomBytes(4).toString('hex')}@invalid`, 'disabled', uid);
       q('DELETE FROM sessions WHERE user_id = ?').run(uid);
     });
-    for (const b of future) slotsChanged(b.barber_id, b.date);
+    for (const b of future) freed(b.barber_id, b.date);
   }
 
   function updateShop(ctx) {
@@ -223,12 +336,13 @@ export function registerRoutes(app) {
       maxUpcoming: v('maxUpcoming', (x) => int(x, 'Bookings per customer', { min: 1, max: 20 })),
       notice: v('notice', (x) => str(x, 'Notice', { max: 200, required: false })),
       remindDays: v('remindDays', (x) => int(x, 'Reminder days', { min: 0, max: 120 })),
+      refPoints: v('refPoints', (x) => int(x, 'Referral points', { min: 0, max: 10_000 })),
       paused: b.paused !== undefined ? bool(b.paused) : cur.paused,
     };
     q(`UPDATE shop SET name=?, tagline=?, address=?, phone=?, email=?, open_min=?, close_min=?, closed_days=?, tz=?, currency=?,
-       booking_days=?, cancel_hours=?, max_upcoming=?, notice=?, paused=?, remind_days=? WHERE id = 1`)
+       booking_days=?, cancel_hours=?, max_upcoming=?, notice=?, paused=?, remind_days=?, ref_points=? WHERE id = 1`)
       .run(next.name, next.tagline, next.address, next.phone, next.email, open, close, JSON.stringify(closed), tz, next.currency,
-        next.bookingDays, next.cancelHours, next.maxUpcoming, next.notice, next.paused ? 1 : 0, next.remindDays);
+        next.bookingDays, next.cancelHours, next.maxUpcoming, next.notice, next.paused ? 1 : 0, next.remindDays, next.refPoints);
     audit(ctx, 'shop.updated', JSON.stringify({ ...next, open, close, closed, tz }));
     events.emit('shop', {});
     return { shop: shop() };
@@ -244,7 +358,18 @@ export function registerRoutes(app) {
       barbers: q('SELECT id, name, bio FROM barbers WHERE active = 1 ORDER BY sort, id').all(),
       services: q('SELECT id, name, blurb, mins, price, points FROM services WHERE active = 1 ORDER BY sort, id').all(),
       rewards: q('SELECT id, name, cost FROM rewards WHERE active = 1 ORDER BY cost').all(),
+      deals: q('SELECT * FROM promos WHERE active = 1 AND code IS NULL AND (ends IS NULL OR ends >= ?) ORDER BY id').all(shopNow(s.tz).date)
+        .filter((p) => !p.max_uses || promoUses(p.id) < p.max_uses).map(publicDeal),
     };
+  });
+
+  // Anyone holding a gift card can check what is left on it. Rate limited, and the code is long enough not to guess.
+  r.add('GET', '/api/public/giftcard', (ctx) => {
+    rate(ctx, 'giftcheck', 20, 15 * 60_000);
+    const g = q('SELECT * FROM gift_cards WHERE code = ?').get(giftCode(ctx.query.get('code')));
+    if (!g) throw notFound('No gift card with that code. Check the letters and try again.');
+    const today = shopNow(shop().tz).date;
+    return { balance: g.balance, amount: g.amount, expires: g.expires, valid: !!g.active && (!g.expires || g.expires >= today) };
   });
 
   // Day strip: how many start times still fit the chosen service, per day.
@@ -252,18 +377,15 @@ export function registerRoutes(app) {
     const s = shop(), b = activeBarber(ctx.query.get('barber'));
     const mins = int(ctx.query.get('mins') || s.step, 'Length', { min: s.step, max: 480 });
     const now = shopNow(s.tz), from = now.date, to = addDays(from, s.bookingDays - 1);
-    const taken = new Set(q('SELECT date, minute FROM slots WHERE barber_id = ? AND date BETWEEN ? AND ?').all(b.id, from, to).map((x) => x.date + '|' + x.minute));
+    const byDay = new Map();
+    for (const x of q('SELECT date, minute FROM slots WHERE barber_id = ? AND date BETWEEN ? AND ?').all(b.id, from, to)) {
+      if (!byDay.has(x.date)) byDay.set(x.date, new Set());
+      byDay.get(x.date).add(x.minute);
+    }
     const days = [];
     for (let i = 0; i < s.bookingDays; i++) {
       const d = addDays(from, i), closed = s.closedDays.includes(dow(d));
-      let free = 0;
-      if (!closed) {
-        for (let m = s.open; m + mins <= s.close; m += s.step) {
-          if (d === now.date && m <= now.min + 10) continue;
-          if (stepsOf(s, m, mins).every((x) => !taken.has(d + '|' + x))) free++;
-        }
-      }
-      days.push({ date: d, closed, free });
+      days.push({ date: d, closed, free: closed ? 0 : freeStarts(s, b.id, d, mins, byDay.get(d) || new Set()).length });
     }
     return { days };
   });
@@ -281,10 +403,13 @@ export function registerRoutes(app) {
     const name = str(b.name, 'Name', { min: 2, max: 60 }), e = email(b.email), ph = phone(b.phone), pw = password(b.password);
     if (q('SELECT 1 FROM users WHERE email = ?').get(e)) throw conflict('An account with this email already exists. Try signing in.');
     const hash = await hashPassword(pw);
-    const id = Number(q("INSERT INTO users (role, name, email, phone, password_hash) VALUES ('customer', ?, ?, ?, ?)").run(name, e, ph, hash).lastInsertRowid);
+    const ref = typeof b.ref === 'string' && /^[A-Za-z0-9]{4,12}$/.test(b.ref.trim()) ? b.ref.trim().toUpperCase() : '';
+    const friend = ref ? q("SELECT id FROM users WHERE ref_code = ? AND role = 'customer' AND active = 1").get(ref) : null;
+    const id = Number(q("INSERT INTO users (role, name, email, phone, password_hash, referred_by) VALUES ('customer', ?, ?, ?, ?, ?)").run(name, e, ph, hash, friend?.id ?? null).lastInsertRowid);
+    refCode(id);
     const u = q('SELECT * FROM users WHERE id = ?').get(id);
     sessions.create(ctx.res, u, 'app', ctx.req, ctx.ip);
-    audit({ ...ctx, user: u }, 'register');
+    audit({ ...ctx, user: u }, 'register', friend ? `invited by #${friend.id}` : '');
     return { user: publicUser(u) };
   });
   r.add('POST', '/api/auth/login', (ctx) => login(ctx, 'app'));
@@ -368,7 +493,50 @@ export function registerRoutes(app) {
       points: { balance: balance(uid), reserved: reserved(uid) },
       ledger: q('SELECT delta, kind, label, created_at AS at FROM points WHERE customer_id = ? ORDER BY id DESC LIMIT 100').all(uid),
       redemptions: q("SELECT id, code, reward, cost, status, created_at AS at FROM redemptions WHERE customer_id = ? ORDER BY id DESC LIMIT 50").all(uid),
+      referral: {
+        code: refCode(uid), points: shop().refPoints,
+        joined: q('SELECT COUNT(*) AS n FROM users WHERE referred_by = ?').get(uid).n,
+        rewarded: q('SELECT COUNT(*) AS n FROM users WHERE referred_by = ? AND ref_paid = 1').get(uid).n,
+      },
+      waitlist: q(`SELECT w.id, w.date, w.barber_id AS barberId, w.service_id AS serviceId, w.notified_at AS notifiedAt, br.name AS barber, sv.name AS service
+        FROM waitlist w LEFT JOIN barbers br ON br.id = w.barber_id JOIN services sv ON sv.id = w.service_id
+        WHERE w.customer_id = ? AND w.date >= ? ORDER BY w.date, w.id`).all(uid, shopNow(shop().tz).date),
     };
+  });
+
+  // Price check while booking: automatic deals plus an optional code. Nothing is reserved.
+  r.add('GET', '/api/promos/quote', CUSTOMER, (ctx) => {
+    rate(ctx, 'quote', 300, 15 * 60_000);
+    const svc = q('SELECT * FROM services WHERE id = ? AND active = 1').get(int(ctx.query.get('service'), 'Service', { min: 1 }));
+    if (!svc) throw notFound('That service is not on the menu any more.');
+    const date = ctx.query.get('date'), startRaw = ctx.query.get('start');
+    if (date && !isDate(date)) throw bad('Pick a valid day.');
+    const start = startRaw ? int(startRaw, 'Start time', { min: 0, max: 1439 }) : null;
+    const pr = pricing(svc, date || null, start, ctx.user.id, ctx.query.get('code') || '');
+    return { list: pr.list, discount: pr.discount, price: pr.price, label: pr.label, codeError: pr.codeError };
+  });
+
+  r.add('POST', '/api/waitlist', CUSTOMER, (ctx) => {
+    rate(ctx, 'waitlist', 30, 60 * 60_000);
+    const s = shop(), now = shopNow(s.tz), date = ctx.body.date;
+    if (!isDate(date) || date < now.date || date > addDays(now.date, s.bookingDays - 1)) throw bad('Pick a day you can book.');
+    if (s.closedDays.includes(dow(date))) throw conflict('The shop is closed that day.');
+    const barberId = ctx.body.barberId ? activeBarber(ctx.body.barberId).id : null;
+    const svc = q('SELECT * FROM services WHERE id = ? AND active = 1').get(int(ctx.body.serviceId, 'Service', { min: 1 }));
+    if (!svc) throw notFound('That service is not on the menu any more.');
+    const mine = q('SELECT * FROM waitlist WHERE customer_id = ? AND date >= ?').all(ctx.user.id, now.date);
+    const same = mine.find((w) => w.date === date && w.service_id === svc.id && (w.barber_id ?? null) === barberId);
+    if (same) { q('UPDATE waitlist SET notified_at = NULL WHERE id = ?').run(same.id); return { id: same.id }; }
+    if (mine.length >= 3) throw conflict('You are already waiting on 3 days. Remove one first.');
+    const id = Number(q('INSERT INTO waitlist (customer_id, barber_id, service_id, date) VALUES (?, ?, ?, ?)').run(ctx.user.id, barberId, svc.id, date).lastInsertRowid);
+    audit(ctx, 'waitlist.joined', `${date} barber ${barberId ?? 'any'} service ${svc.id}`);
+    return { id };
+  });
+
+  r.add('DELETE', '/api/waitlist/:id', CUSTOMER, (ctx) => {
+    const x = q('DELETE FROM waitlist WHERE id = ? AND customer_id = ?').run(int(ctx.params.id, 'Entry', { min: 1 }), ctx.user.id);
+    if (!x.changes) throw notFound();
+    return { ok: true };
   });
 
   r.add('POST', '/api/bookings', CUSTOMER, (ctx) => {
@@ -386,11 +554,14 @@ export function registerRoutes(app) {
       .get(ctx.user.id, now.date, now.date, now.min).n;
     if (upcoming >= s.maxUpcoming) throw conflict(`You already have ${upcoming} upcoming bookings. Cancel one to book another.`);
     const id = tx(db, () => {
+      const pr = pricing(svc, date, start, ctx.user.id, ctx.body.promoCode);
+      if (pr.codeError && !pr.codeError.startsWith('A better deal')) throw bad(pr.codeError);
       let ref;
       do { ref = shortCode(6); } while (q('SELECT 1 FROM bookings WHERE ref = ?').get(ref));
-      const bid = Number(q(`INSERT INTO bookings (ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points, note)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(ref, ctx.user.id, barber.id, svc.id, svc.name, date, start, svc.mins, svc.price, svc.points, note).lastInsertRowid);
+      const bid = Number(q(`INSERT INTO bookings (ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points, note, list_price, discount, promo_id, promo_label)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(ref, ctx.user.id, barber.id, svc.id, svc.name, date, start, svc.mins, pr.price, svc.points, note, pr.list, pr.discount, pr.promoId, pr.label).lastInsertRowid);
       claimSlots(barber.id, date, stepsOf(s, start, svc.mins), { booking: bid });
+      q('DELETE FROM waitlist WHERE customer_id = ? AND date = ?').run(ctx.user.id, date);
       return bid;
     });
     slotsChanged(barber.id, date);
@@ -462,9 +633,11 @@ export function registerRoutes(app) {
     const bookings = q(BOOKING_STAFF_SELECT + ' WHERE b.date = ? ORDER BY b.start_min').all(date).filter((b) => ids.includes(b.barber_id)).map(serialBooking);
     const blocks = q('SELECT * FROM blocks WHERE date = ?').all(date).filter((b) => ids.includes(b.barber_id))
       .map((b) => ({ id: b.id, barberId: b.barber_id, start: b.start_min, time: hm(b.start_min), mins: b.mins, reason: b.reason }));
+    const waiting = q(`SELECT COUNT(*) AS n FROM waitlist WHERE date = ? AND notified_at IS NULL AND (barber_id IS NULL${own ? ' OR barber_id = ?' : ' OR 1'})`)
+      .get(...(own ? [date, ctx.user.barberId] : [date])).n;
     return {
       date, today: shopNow(s.tz), closed: s.closedDays.includes(dow(date)),
-      barbers: barbers.map((b) => ({ ...b, slots: grid(s, b.id, date, true) })), bookings, blocks,
+      barbers: barbers.map((b) => ({ ...b, slots: grid(s, b.id, date, true) })), bookings, blocks, waiting,
     };
   });
 
@@ -475,17 +648,22 @@ export function registerRoutes(app) {
     if (!['completed', 'noshow'].includes(status)) throw bad('Unknown status.');
     if (b.status !== 'booked') throw conflict('This booking has already been closed.');
     if (b.date > shopNow(s.tz).date) throw conflict('You can only close a booking on or after its day.');
-    tx(db, () => {
+    const referral = tx(db, () => {
       q("UPDATE bookings SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? AND status = 'booked'").run(status, b.id);
       if (status === 'completed' && b.points > 0) {
         q("INSERT INTO points (customer_id, delta, kind, label, booking_id, created_by) VALUES (?, ?, 'visit', ?, ?, ?)")
           .run(b.customer_id, b.points, b.service, b.id, ctx.user.id);
       }
       if (status === 'noshow') q('DELETE FROM slots WHERE booking_id = ?').run(b.id);
+      return status === 'completed' ? payReferral(b.customer_id, ctx.user.id) : null;
     });
-    if (status === 'noshow') slotsChanged(b.barber_id, b.date);
+    if (status === 'noshow') freed(b.barber_id, b.date);
+    if (referral) {
+      audit(ctx, 'referral.paid', `customer ${b.customer_id} friend ${referral.friendId} ${referral.pts}`);
+      fire(() => notifier.notify(referral.friendId, { title: `+${referral.pts} points: thanks for the invite! 🎉`, body: `${referral.newName} just had their first cut. Your bonus points are on your card.`, url: '/app#rewards' }));
+    }
     audit(ctx, `booking.${status}`, `#${b.id}`);
-    return { ok: true, points: status === 'completed' ? b.points : 0 };
+    return { ok: true, points: status === 'completed' ? b.points + (referral?.pts || 0) : 0, referral: referral?.pts || 0 };
   });
 
   shared('POST', '/api/blocks', STAFF_AUTH, '/api/admin/blocks', (ctx) => {
@@ -512,7 +690,7 @@ export function registerRoutes(app) {
     if (!b) throw notFound();
     if (ctx.user.role === 'barber' && b.barber_id !== ctx.user.barberId) throw new HttpError(403, 'You can only free your own times.');
     tx(db, () => { q('DELETE FROM slots WHERE block_id = ?').run(b.id); q('DELETE FROM blocks WHERE id = ?').run(b.id); });
-    slotsChanged(b.barber_id, b.date);
+    freed(b.barber_id, b.date);
     audit(ctx, 'block.removed', `#${b.id}`);
     return { ok: true };
   });
@@ -723,6 +901,194 @@ export function registerRoutes(app) {
     });
     audit(ctx, `reward.${decision}`, `${x.code}`);
     return { ok: true };
+  });
+
+  // ======================= growth: deals, gift cards, money report =======================
+  function promoFields(body, cur = {}) {
+    const has = (k) => body[k] !== undefined;
+    const optDate = (v, name) => { if (v === '' || v === null) return null; if (!isDate(v)) throw bad(`${name} must be a date.`); return v; };
+    const optTime = (v, name) => { if (v === '' || v === null) return null; const m = toMin(v); if (Number.isNaN(m)) throw bad(`${name} must look like 10:00.`); return m; };
+    let code = has('code') ? str(body.code, 'Code', { max: 20, required: false }).toUpperCase() : cur.code ?? '';
+    if (code && !/^[A-Z0-9-]{3,20}$/.test(code)) throw bad('Codes use letters, numbers and dashes, 3 to 20 characters.');
+    const kind = has('kind') ? body.kind : cur.kind;
+    if (!['percent', 'amount'].includes(kind)) throw bad('Pick percent or amount off.');
+    const value = has('value') ? int(body.value, 'Discount', { min: 1, max: kind === 'percent' ? 100 : 1_000_000 }) : cur.value;
+    if (value === undefined) throw bad('Enter the discount.');
+    let days = cur.days ? JSON.parse(cur.days) : [];
+    if (has('days')) {
+      if (!Array.isArray(body.days)) throw bad('Days must be a list.');
+      days = [...new Set(body.days.map((d) => int(d, 'Day', { min: 0, max: 6 })))].sort();
+      if (days.length === 7) days = [];
+    }
+    let serviceId = has('serviceId') ? (body.serviceId ? int(body.serviceId, 'Service', { min: 1 }) : null) : cur.service_id ?? null;
+    if (serviceId && !q('SELECT 1 FROM services WHERE id = ?').get(serviceId)) throw notFound('Service not found.');
+    const f = {
+      code: code || null, kind, value, serviceId, days: JSON.stringify(days),
+      name: has('name') ? str(body.name, 'Name', { max: 60 }) : cur.name,
+      from: has('from') ? optTime(body.from, 'From') : cur.from_min ?? null,
+      to: has('to') ? optTime(body.to, 'Until') : cur.to_min ?? null,
+      starts: has('starts') ? optDate(body.starts, 'Start date') : cur.starts ?? null,
+      ends: has('ends') ? optDate(body.ends, 'End date') : cur.ends ?? null,
+      maxUses: has('maxUses') ? (body.maxUses === '' ? 0 : int(body.maxUses, 'Max uses', { min: 0, max: 1_000_000 })) : cur.max_uses ?? 0,
+      firstVisit: has('firstVisit') ? (bool(body.firstVisit) ? 1 : 0) : cur.first_visit ?? 0,
+      active: has('active') ? (bool(body.active) ? 1 : 0) : cur.active ?? 1,
+    };
+    if (!f.name) throw bad('Give it a name customers will see, like “Quiet hours 20% off”.');
+    if (f.from != null && f.to != null && f.to <= f.from) throw bad('“Until” must be after “From”.');
+    if (f.starts && f.ends && f.ends < f.starts) throw bad('The end date must be after the start date.');
+    if (f.code && q('SELECT 1 FROM promos WHERE code = ? AND id != ?').get(f.code, cur.id ?? 0)) throw conflict('Another promo already uses that code.');
+    return f;
+  }
+  const promoOut = (p) => ({ ...publicDeal(p), code: p.code, maxUses: p.max_uses, active: !!p.active, createdAt: p.created_at,
+    uses: promoUses(p.id), given: q("SELECT COALESCE(SUM(discount), 0) AS n FROM bookings WHERE promo_id = ? AND status != 'cancelled'").get(p.id).n });
+
+  shared('GET', '/api/owner/promos', OWNER, '/api/admin/promos', () => ({ promos: q('SELECT * FROM promos ORDER BY active DESC, id DESC').all().map(promoOut) }));
+  shared('POST', '/api/owner/promos', OWNER, '/api/admin/promos', (ctx) => {
+    const f = promoFields(ctx.body);
+    const id = Number(q(`INSERT INTO promos (code, name, kind, value, service_id, days, from_min, to_min, starts, ends, max_uses, first_visit, active)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(f.code, f.name, f.kind, f.value, f.serviceId, f.days, f.from, f.to, f.starts, f.ends, f.maxUses, f.firstVisit, f.active).lastInsertRowid);
+    audit(ctx, 'promo.created', `#${id} ${f.code || 'auto'} ${f.value}${f.kind === 'percent' ? '%' : ''}`);
+    events.emit('shop', {});
+    return { id };
+  });
+  shared('PATCH', '/api/owner/promos/:id', OWNER, '/api/admin/promos/:id', (ctx) => {
+    const cur = q('SELECT * FROM promos WHERE id = ?').get(int(ctx.params.id, 'Promo', { min: 1 }));
+    if (!cur) throw notFound();
+    const f = promoFields(ctx.body, cur);
+    q(`UPDATE promos SET code = ?, name = ?, kind = ?, value = ?, service_id = ?, days = ?, from_min = ?, to_min = ?, starts = ?, ends = ?, max_uses = ?, first_visit = ?, active = ? WHERE id = ?`)
+      .run(f.code, f.name, f.kind, f.value, f.serviceId, f.days, f.from, f.to, f.starts, f.ends, f.maxUses, f.firstVisit, f.active, cur.id);
+    audit(ctx, 'promo.updated', `#${cur.id} active=${f.active}`);
+    events.emit('shop', {});
+    return { ok: true };
+  });
+
+  // ---------- gift cards: sold at the counter, spent on visits ----------
+  function giftCode(raw) {
+    const c = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 16);
+    return c.length === 8 ? `${c.slice(0, 4)}-${c.slice(4)}` : c;
+  }
+  const giftOut = (g, today) => ({ id: g.id, code: g.code, amount: g.amount, balance: g.balance, buyer: g.buyer, recipient: g.recipient, note: g.note,
+    expires: g.expires, active: !!g.active, expired: !!(g.expires && g.expires < today), createdAt: g.created_at });
+  const giftRow = (id) => {
+    const g = q('SELECT * FROM gift_cards WHERE id = ?').get(int(id, 'Gift card', { min: 1 }));
+    if (!g) throw notFound('Gift card not found.');
+    return g;
+  };
+
+  shared('GET', '/api/owner/giftcards', OWNER, '/api/admin/giftcards', (ctx) => {
+    const today = shopNow(shop().tz).date;
+    const term = str(ctx.query.get('q') || '', 'Search', { max: 60, required: false });
+    const like = '%' + term.replace(/[\\%_]/g, (c) => '\\' + c) + '%', code = giftCode(term);
+    const cards = q(`SELECT * FROM gift_cards WHERE ? = '' OR code = ? OR buyer LIKE ? ESCAPE '\\' OR recipient LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 100`).all(term, code, like, like);
+    return {
+      cards: cards.map((g) => giftOut(g, today)),
+      totals: {
+        sold: q('SELECT COALESCE(SUM(amount), 0) AS n FROM gift_cards').get().n,
+        outstanding: q('SELECT COALESCE(SUM(balance), 0) AS n FROM gift_cards WHERE active = 1 AND (expires IS NULL OR expires >= ?)').get(today).n,
+        count: q('SELECT COUNT(*) AS n FROM gift_cards').get().n,
+      },
+    };
+  });
+  shared('GET', '/api/owner/giftcards/:id', OWNER, '/api/admin/giftcards/:id', (ctx) => {
+    const g = giftRow(ctx.params.id);
+    return {
+      card: giftOut(g, shopNow(shop().tz).date),
+      moves: q(`SELECT m.kind, m.delta, m.note, m.created_at AS at, b.ref, u.name AS by FROM gift_moves m LEFT JOIN bookings b ON b.id = m.booking_id
+        LEFT JOIN users u ON u.id = m.created_by WHERE m.card_id = ? ORDER BY m.id DESC`).all(g.id),
+    };
+  });
+  shared('POST', '/api/owner/giftcards', OWNER, '/api/admin/giftcards', (ctx) => {
+    const b = ctx.body, today = shopNow(shop().tz).date;
+    const amount = int(b.amount, 'Amount', { min: 1, max: 1_000_000 });
+    const buyer = str(b.buyer, 'Bought by', { max: 60, required: false }), recipient = str(b.recipient, 'For', { max: 60, required: false });
+    const note = str(b.note, 'Note', { max: 160, required: false });
+    const expires = b.expires ? (isDate(b.expires) && b.expires > today ? b.expires : (() => { throw bad('The expiry date must be in the future.'); })()) : null;
+    const card = tx(db, () => {
+      let code;
+      do { code = `${shortCode(4)}-${shortCode(4)}`; } while (q('SELECT 1 FROM gift_cards WHERE code = ?').get(code));
+      const id = Number(q('INSERT INTO gift_cards (code, amount, balance, buyer, recipient, note, expires, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(code, amount, amount, buyer, recipient, note, expires, ctx.user.id).lastInsertRowid);
+      q("INSERT INTO gift_moves (card_id, kind, delta, note, created_by) VALUES (?, 'issue', ?, ?, ?)").run(id, amount, buyer ? `Sold to ${buyer}` : 'Sold', ctx.user.id);
+      return q('SELECT * FROM gift_cards WHERE id = ?').get(id);
+    });
+    audit(ctx, 'giftcard.issued', `${card.code} ${amount}`);
+    return { card: giftOut(card, today) };
+  });
+  shared('POST', '/api/owner/giftcards/:id/use', OWNER, '/api/admin/giftcards/:id/use', (ctx) => {
+    const g = giftRow(ctx.params.id), today = shopNow(shop().tz).date;
+    if (!g.active) throw conflict('This gift card was cancelled.');
+    if (g.expires && g.expires < today) throw conflict(`This gift card expired on ${niceDay(g.expires)}.`);
+    const amount = int(ctx.body.amount, 'Amount', { min: 1, max: 1_000_000 });
+    const ref = str(ctx.body.ref, 'Booking ref', { max: 12, required: false }).toUpperCase();
+    const booking = ref ? q('SELECT id FROM bookings WHERE ref = ?').get(ref) : null;
+    if (ref && !booking) throw notFound('No booking with that ref.');
+    const note = str(ctx.body.note, 'Note', { max: 160, required: false });
+    tx(db, () => {
+      if (!q('UPDATE gift_cards SET balance = balance - ? WHERE id = ? AND balance >= ?').run(amount, g.id, amount).changes) throw conflict(`Only ${g.balance} left on this card.`);
+      q("INSERT INTO gift_moves (card_id, kind, delta, booking_id, note, created_by) VALUES (?, 'use', ?, ?, ?, ?)").run(g.id, -amount, booking?.id ?? null, note, ctx.user.id);
+    });
+    audit(ctx, 'giftcard.used', `${g.code} ${amount}${ref ? ' ' + ref : ''}`);
+    return { balance: q('SELECT balance FROM gift_cards WHERE id = ?').get(g.id).balance };
+  });
+  shared('POST', '/api/owner/giftcards/:id/void', OWNER, '/api/admin/giftcards/:id/void', (ctx) => {
+    const g = giftRow(ctx.params.id);
+    if (!g.active) return { ok: true };
+    const note = str(ctx.body.reason, 'Reason', { max: 160, required: false });
+    tx(db, () => {
+      q('UPDATE gift_cards SET active = 0, balance = 0 WHERE id = ?').run(g.id);
+      q("INSERT INTO gift_moves (card_id, kind, delta, note, created_by) VALUES (?, 'void', ?, ?, ?)").run(g.id, -g.balance, note || 'Cancelled', ctx.user.id);
+    });
+    audit(ctx, 'giftcard.voided', `${g.code} ${g.balance}`);
+    return { ok: true };
+  });
+
+  // ---------- money report for one month ----------
+  shared('GET', '/api/owner/report', OWNER, '/api/admin/report', (ctx) => {
+    const s = shop(), now = shopNow(s.tz);
+    const month = ctx.query.get('month') || now.date.slice(0, 7);
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw bad('Month must look like 2026-01.');
+    const from = month + '-01', to = month + '-31';
+    const one = (sql, ...a) => q(sql).get(...a).n;
+    const done = "status = 'completed' AND date BETWEEN ? AND ?";
+    const revenue = one(`SELECT COALESCE(SUM(price), 0) AS n FROM bookings WHERE ${done}`, from, to);
+    const visits = one(`SELECT COUNT(*) AS n FROM bookings WHERE ${done}`, from, to);
+    const customersSeen = q(`SELECT DISTINCT customer_id AS id FROM bookings WHERE ${done}`).all(from, to);
+    const returning = customersSeen.filter((c) => q("SELECT 1 FROM bookings WHERE customer_id = ? AND status = 'completed' AND date < ?").get(c.id, from)).length;
+    // Month labels for the trend: this month and the five before it.
+    const months = [];
+    for (let i = 5, [y, m] = month.split('-').map(Number); i >= 0; i--) {
+      const d = new Date(Date.UTC(y, m - 1 - i, 1)), key = d.toISOString().slice(0, 7);
+      months.push({ month: key, revenue: one(`SELECT COALESCE(SUM(price), 0) AS n FROM bookings WHERE ${done}`, key + '-01', key + '-31'), visits: one(`SELECT COUNT(*) AS n FROM bookings WHERE ${done}`, key + '-01', key + '-31') });
+    }
+    const daily = Object.fromEntries(q(`SELECT date, SUM(price) AS n FROM bookings WHERE ${done} GROUP BY date`).all(from, to).map((x) => [x.date, x.n]));
+    const lastDay = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 0)).getUTCDate();
+    return {
+      month, currency: s.currency,
+      totals: {
+        revenue, visits, avg: visits ? Math.round(revenue / visits) : 0,
+        discounts: one(`SELECT COALESCE(SUM(discount), 0) AS n FROM bookings WHERE ${done}`, from, to),
+        noshows: one("SELECT COUNT(*) AS n FROM bookings WHERE status = 'noshow' AND date BETWEEN ? AND ?", from, to),
+        noshowLost: one("SELECT COALESCE(SUM(price), 0) AS n FROM bookings WHERE status = 'noshow' AND date BETWEEN ? AND ?", from, to),
+        cancelled: one("SELECT COUNT(*) AS n FROM bookings WHERE status = 'cancelled' AND date BETWEEN ? AND ?", from, to),
+        customers: customersSeen.length, returning,
+        newCustomers: one("SELECT COUNT(*) AS n FROM users WHERE role = 'customer' AND substr(created_at, 1, 7) = ?", month),
+        referred: one("SELECT COUNT(*) AS n FROM users WHERE role = 'customer' AND referred_by IS NOT NULL AND substr(created_at, 1, 7) = ?", month),
+        booked: one("SELECT COALESCE(SUM(price), 0) AS n FROM bookings WHERE status = 'booked' AND (date > ? OR (date = ? AND start_min > ?))", now.date, now.date, now.min),
+        giftSold: one('SELECT COALESCE(SUM(amount), 0) AS n FROM gift_cards WHERE substr(created_at, 1, 7) = ?', month),
+        giftUsed: one("SELECT COALESCE(-SUM(delta), 0) AS n FROM gift_moves WHERE kind = 'use' AND substr(created_at, 1, 7) = ?", month),
+        giftOutstanding: one('SELECT COALESCE(SUM(balance), 0) AS n FROM gift_cards WHERE active = 1 AND (expires IS NULL OR expires >= ?)', now.date),
+        waitlist: one('SELECT COUNT(*) AS n FROM waitlist WHERE date BETWEEN ? AND ?', from, to),
+      },
+      months,
+      days: Array.from({ length: lastDay }, (_, i) => { const d = `${month}-${String(i + 1).padStart(2, '0')}`; return { date: d, revenue: daily[d] || 0 }; }),
+      barbers: q(`SELECT br.name, COUNT(*) AS visits, SUM(b.price) AS revenue, SUM(b.discount) AS discounts FROM bookings b JOIN barbers br ON br.id = b.barber_id
+        WHERE b.status = 'completed' AND b.date BETWEEN ? AND ? GROUP BY b.barber_id ORDER BY revenue DESC`).all(from, to),
+      services: q(`SELECT service AS name, COUNT(*) AS visits, SUM(price) AS revenue FROM bookings WHERE ${done} GROUP BY service ORDER BY revenue DESC`).all(from, to),
+      promos: q(`SELECT promo_label AS name, COUNT(*) AS uses, SUM(discount) AS given, SUM(price) AS revenue FROM bookings
+        WHERE promo_id IS NOT NULL AND status != 'cancelled' AND date BETWEEN ? AND ? GROUP BY promo_id ORDER BY uses DESC`).all(from, to),
+      top: q(`SELECT u.name, COUNT(*) AS visits, SUM(b.price) AS spent FROM bookings b JOIN users u ON u.id = b.customer_id
+        WHERE b.status = 'completed' AND b.date BETWEEN ? AND ? GROUP BY b.customer_id ORDER BY spent DESC LIMIT 5`).all(from, to),
+    };
   });
 
   // ======================= admin panel =======================

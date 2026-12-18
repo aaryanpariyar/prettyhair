@@ -15,6 +15,7 @@ export function shopForm(s) {
     <div class="two"><label class="field">Cancel online up to (hours before)<input name="cancelHours" type="number" min="0" max="72" required value="${s.cancelHours}"></label><label class="field">Upcoming bookings per customer<input name="maxUpcoming" type="number" min="1" max="20" required value="${s.maxUpcoming}"></label></div>
     <label class="field">Time zone<input name="tz" maxlength="60" required value="${esc(s.tz)}"></label>
     <label class="field">“Time for a cut” reminder after (days) <span class="hint">sent to customers after their last visit, 0 turns it off</span><input name="remindDays" type="number" min="0" max="120" required value="${s.remindDays ?? 20}"></label>
+    <label class="field">Referral bonus (points) <span class="hint">both the customer and the friend they invite get this after the friend's first cut, 0 turns it off</span><input name="refPoints" type="number" min="0" max="10000" required value="${s.refPoints ?? 100}"></label>
     <label class="field">Notice for everyone <span class="hint">leave empty for none</span><input name="notice" maxlength="200" value="${esc(s.notice)}"></label>
     <label class="check"><input type="checkbox" name="paused" ${s.paused ? 'checked' : ''}> Pause online booking</label>`;
 }

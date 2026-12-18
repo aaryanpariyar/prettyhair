@@ -1,6 +1,7 @@
 import { $, $$, esc, api, setCsrf, toast, fail, openDialog, closeDialog, confirmBox, formData, busy, boot, niceDate, addDays, money, when, plural, hm, initials } from './ui.js';
 import { floatField } from './fx.js';
 import { shopForm, readShopForm } from './shopform.js';
+import { growthView } from './growth.js';
 
 const ROLES = ['admin', 'owner', 'barber', 'customer'];
 let me = null, view = 'overview';
@@ -365,6 +366,12 @@ VIEWS.bookings = async () => {
     </tbody></table></div>`);
   const ch = () => { bFrom = $('#bf').value || bFrom; bTo = $('#bt').value || bTo; VIEWS.bookings().catch(handle); };
   $('#bf').addEventListener('change', ch); $('#bt').addEventListener('change', ch);
+};
+
+// ---------- growth: money report, deals, gift cards ----------
+VIEWS.growth = async () => {
+  if (!deskShop) ({ shop: deskShop } = await api('GET', '/api/admin/shop'));
+  await growthView({ base: '/api/admin', paint, onError: handle, root: V(), currency: deskShop.currency });
 };
 
 // ---------- shop ----------

@@ -174,6 +174,74 @@ function migrate(db) {
   add('users', 'email_notes', 'INTEGER NOT NULL DEFAULT 1');
   add('shop', 'remind_days', 'INTEGER NOT NULL DEFAULT 20');
   add('barbers', 'removed', 'INTEGER NOT NULL DEFAULT 0');
+  // Deals and promo codes: price is what the customer pays, list_price the menu price before the discount.
+  add('bookings', 'list_price', 'INTEGER');
+  add('bookings', 'discount', 'INTEGER NOT NULL DEFAULT 0');
+  add('bookings', 'promo_id', 'INTEGER');
+  add('bookings', 'promo_label', "TEXT NOT NULL DEFAULT ''");
+  // Referrals: each customer has an invite code; both sides get points after the friend's first finished visit.
+  add('users', 'ref_code', 'TEXT');
+  add('users', 'referred_by', 'INTEGER');
+  add('users', 'ref_paid', 'INTEGER NOT NULL DEFAULT 0');
+  add('shop', 'ref_points', 'INTEGER NOT NULL DEFAULT 100');
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS users_ref ON users(ref_code);
+    CREATE INDEX IF NOT EXISTS users_referred ON users(referred_by);
+    CREATE INDEX IF NOT EXISTS bookings_promo ON bookings(promo_id);
+    -- A promo with a code is typed in at booking; one without a code is an automatic deal (e.g. quiet-hours discount).
+    CREATE TABLE IF NOT EXISTS promos (
+      id          INTEGER PRIMARY KEY,
+      code        TEXT UNIQUE COLLATE NOCASE,
+      name        TEXT NOT NULL,
+      kind        TEXT NOT NULL CHECK (kind IN ('percent','amount')),
+      value       INTEGER NOT NULL CHECK (value > 0),
+      service_id  INTEGER REFERENCES services(id),
+      days        TEXT NOT NULL DEFAULT '[]',
+      from_min    INTEGER,
+      to_min      INTEGER,
+      starts      TEXT,
+      ends        TEXT,
+      max_uses    INTEGER NOT NULL DEFAULT 0,
+      first_visit INTEGER NOT NULL DEFAULT 0,
+      active      INTEGER NOT NULL DEFAULT 1,
+      created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    );
+    CREATE TABLE IF NOT EXISTS gift_cards (
+      id         INTEGER PRIMARY KEY,
+      code       TEXT NOT NULL UNIQUE,
+      amount     INTEGER NOT NULL CHECK (amount > 0),
+      balance    INTEGER NOT NULL CHECK (balance >= 0),
+      buyer      TEXT NOT NULL DEFAULT '',
+      recipient  TEXT NOT NULL DEFAULT '',
+      note       TEXT NOT NULL DEFAULT '',
+      expires    TEXT,
+      active     INTEGER NOT NULL DEFAULT 1,
+      created_by INTEGER REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    );
+    CREATE TABLE IF NOT EXISTS gift_moves (
+      id         INTEGER PRIMARY KEY,
+      card_id    INTEGER NOT NULL REFERENCES gift_cards(id),
+      kind       TEXT NOT NULL CHECK (kind IN ('issue','use','void')),
+      delta      INTEGER NOT NULL,
+      booking_id INTEGER REFERENCES bookings(id),
+      note       TEXT NOT NULL DEFAULT '',
+      created_by INTEGER REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    );
+    CREATE INDEX IF NOT EXISTS gift_moves_card ON gift_moves(card_id);
+    -- Customers waiting for a time to open up on a full day. barber_id NULL means any barber.
+    CREATE TABLE IF NOT EXISTS waitlist (
+      id          INTEGER PRIMARY KEY,
+      customer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      barber_id   INTEGER REFERENCES barbers(id),
+      service_id  INTEGER NOT NULL REFERENCES services(id),
+      date        TEXT NOT NULL,
+      notified_at TEXT,
+      created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    );
+    CREATE INDEX IF NOT EXISTS waitlist_day ON waitlist(date);
+  `);
   db.exec(`
     CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS push_subs (

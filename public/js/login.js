@@ -60,7 +60,14 @@ $('#fUp').addEventListener('submit', (e) => {
 (async () => {
   try { const { user } = await api('GET', '/api/auth/me'); if (user) return location.replace(next); } catch { /* not signed in */ }
 })();
-if (location.pathname === '/register') show(true);
+// Invite links look like /register?ref=CODE. The code is checked by the server; a wrong one is ignored.
+const ref = (params.get('ref') || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 12);
+if (ref) {
+  $('#refIn').value = ref;
+  const n = $('#refNote'); n.hidden = false;
+  n.textContent = '🎁 A friend invited you. You both get bonus points after your first cut.';
+}
+if (location.pathname === '/register' || ref) show(true);
 setupInstall();
 boot();
 floatField($('#art .fx'), { count: 18, alpha: 0.5 });

@@ -242,3 +242,33 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 14.5px; }
 .note small { color: var(--dim); }
 .note.unread { border-left: 4px solid var(--red); }
 .nudge { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 14px 16px; margin-bottom: 18px; border-radius: 16px; background: linear-gradient(120deg, #e2382f22, var(--panel)); border: 1px solid #e2382f66; }
+
+/* ---------- growth: deals, gift cards, referrals, waitlist ---------- */
+.seg-row, .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.seg-row { margin: 4px 0 18px; }
+.chip { border: 1.5px solid var(--line2); background: var(--panel); color: var(--mute); font-weight: 700; padding: 9px 16px; min-height: 42px; border-radius: 999px; cursor: pointer; transition: border-color .2s, color .2s, background .2s; }
+.chip:hover { border-color: var(--teal); color: var(--ink); }
+.chip[aria-selected=true] { background: var(--red); border-color: var(--red); color: #fff; }
+.code.sm { font-size: 17px; padding: 5px 9px; letter-spacing: .1em; }
+.tip { border-color: var(--line2); background: linear-gradient(150deg, #4fc3cf14, var(--panel)); }
+.bars.thin { gap: 2px; }
+.bars.thin .b i { max-width: 14px; }
+.gift-card { display: grid; gap: 6px; justify-items: start; padding: 22px 24px; margin: 10px 0 14px; border-radius: 22px; color: #fff; aspect-ratio: 1.7; max-width: 420px; align-content: space-between;
+  background: radial-gradient(circle at 85% 15%, #e8b65a55, transparent 45%), linear-gradient(135deg, #00707f, #071518 70%); border: 1px solid #e8b65a66; }
+.gift-card b { font: 800 46px/1 var(--display); color: var(--gold); }
+.gift-card .code { font-size: 24px; }
+
+.deal-tag { position: absolute; top: -8px; right: -6px; padding: 2px 7px; border-radius: 99px; background: var(--gold); color: #1b1300; font: 800 11px/1.4 var(--font); letter-spacing: .02em; }
+.time.free .deal-tag { animation: pop2 .35s cubic-bezier(.2,.9,.3,1.6); }
+.promo-row { display: flex; gap: 8px; align-items: flex-end; margin-top: 14px; }
+.promo-row .field { flex: 1; }
+.promo-ok { color: var(--ok); font-weight: 700; font-size: 14px; }
+.summary s { color: var(--dim); font-weight: 600; margin-right: 6px; }
+.summary .save { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 99px; background: var(--gold); color: #1b1300; font-size: 12px; font-weight: 800; }
+.waitbox { margin-top: 14px; display: grid; gap: 10px; padding: 16px; border-radius: 16px; border: 1.5px dashed var(--gold); background: #e8b65a12; }
+.invite { display: grid; gap: 12px; padding: 22px; border-radius: 22px; border: 1px solid #e8b65a66; background: radial-gradient(circle at 90% 10%, #e8b65a33, transparent 50%), var(--panel); }
+.invite h2 { font-size: 30px; }
+.invite .link { font-family: ui-monospace, monospace; font-size: 14px; word-break: break-all; padding: 10px 12px; border-radius: 12px; background: var(--bg); border: 1px solid var(--line2); color: var(--cream); }
+.was { text-decoration: line-through; color: var(--dim); margin-right: 4px; }
+.legend .deal-tag.static { position: static; animation: none; }
+.invite-note { padding: 10px 12px; border-radius: 12px; background: #e8b65a1a; border: 1px solid #e8b65a66; color: var(--cream); }

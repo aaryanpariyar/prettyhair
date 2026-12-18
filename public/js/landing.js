@@ -152,6 +152,33 @@ async function availability(flashId) {
   $('#liveText').textContent = s.paused ? 'Online booking is paused right now' : todayFree ? `${todayFree} open slot${todayFree === 1 ? '' : 's'} left today` : 'Today is full. Tomorrow is open';
 }
 
+// ---------- offers: live deals and the gift card balance checker ----------
+function offers() {
+  const s = data.shop, cur = s.currency, DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const svc = (id) => data.services.find((x) => x.id === id)?.name;
+  $('#dealGrid').innerHTML = (data.deals || []).map((p) => {
+    const when = [p.days.length ? p.days.map((d) => DOW[d]).join(', ') : 'Every day',
+      p.from != null || p.to != null ? `${ampm(p.from ?? s.open)} – ${ampm(p.to ?? s.close)}` : '', p.ends ? `until ${niceDate(p.ends)}` : ''].filter(Boolean).join(' · ');
+    return `<a class="deal reveal tilt" href="/app#book"><span class="off">${p.kind === 'percent' ? `${p.value}%` : esc(money(p.value, cur))}<small>off</small></span>
+      <span class="grow"><strong>${esc(p.name)}</strong><span class="mute">${esc(svc(p.serviceId) || 'Any service')}${p.firstVisit ? ', first visit' : ''}</span><span class="small">${esc(when)}</span></span><span class="go-arrow" aria-hidden="true">→</span></a>`;
+  }).join('');
+  $('#giftPhone').textContent = s.phone ? ` or call ${s.phone}` : '';
+}
+$('#fGiftCheck').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target, err = f.querySelector('.err'), out = $('#giftOut'), btn = f.querySelector('button');
+  err.textContent = ''; out.textContent = '';
+  const code = f.elements.code.value.trim();
+  if (!code) { err.textContent = 'Type the code from the card.'; return; }
+  btn.disabled = true;
+  try {
+    const g = await api('GET', '/api/public/giftcard?code=' + encodeURIComponent(code));
+    const cur = data?.shop.currency || 'Rs';
+    out.innerHTML = g.valid ? `<b>${esc(money(g.balance, cur))}</b> left of ${esc(money(g.amount, cur))}${g.expires ? `, valid until ${esc(niceDate(g.expires))}` : ''}. <a href="/app#book">Book a chair</a>`
+      : 'This card has expired or been cancelled. Please ask the shop.';
+  } catch (x) { err.textContent = x.message; } finally { btn.disabled = false; }
+});
+
 // ---------- loyalty calculator ----------
 function calculator() {
   const sel = $('#calcSvc'), range = $('#visits'), rewards = data.rewards;
@@ -197,7 +224,7 @@ async function signedIn() {
 
 async function load(first = true) {
   try { data = await api('GET', '/api/public/shop'); } catch { $('#liveText').textContent = 'Could not reach the shop just now'; return; }
-  fillShop(); services(); barbers();
+  fillShop(); services(); barbers(); offers();
   if (first) calculator();
   reveal(); tilt(); magnetic();
   availability();
