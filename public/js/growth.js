@@ -1,5 +1,6 @@
 // Growth: money report, deals and promo codes, gift cards. Shared by the owner's app and the admin panel.
 import { $, $$, esc, api, toast, openDialog, closeDialog, confirmBox, formData, busy, money, niceDate, when, plural, hm } from './ui.js';
+import { METHOD_NAME } from './pay.js';
 
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const SUBS = [['report', 'Money'], ['deals', 'Deals and codes'], ['gifts', 'Gift cards']];
@@ -51,22 +52,25 @@ async function report(head) {
     <div class="h-row section"><h2>${esc(monthName(month))}</h2>
       <div class="deskbar"><button class="iconbtn" data-g="mprev" aria-label="Previous month">‹</button><button class="btn ghost sm" data-g="mnow">This month</button><button class="iconbtn" data-g="mnext" aria-label="Next month" ${month >= thisMonth ? 'disabled' : ''}>›</button></div></div>
     <div class="figs">
-      <div class="fig"><b class="num">${$m(t.revenue)}</b><span>taken from ${plural(t.visits, 'finished visit')}</span></div>
-      <div class="fig"><b class="num">${$m(t.avg)}</b><span>average per visit</span></div>
-      <div class="fig"><b class="num">${$m(t.booked)}</b><span>booked ahead, not yet in</span></div>
+      <div class="fig"><b class="num">${$m(t.revenue)}</b><span>taken, after ${$m(t.refunds)} refunds</span></div>
+      <div class="fig"><b class="num">${$m(t.avg)}</b><span>average per paid booking</span></div>
+      <div class="fig"><b>${t.visits}</b><span>${t.visits === 1 ? 'visit' : 'visits'} finished</span></div>
+      <div class="fig ${t.unrecordedVisits ? 'hot' : ''}"><b class="num">${$m(t.unrecorded)}</b><span>${plural(t.unrecordedVisits, 'finished visit')} with no payment recorded, not counted</span></div>
+      <div class="fig"><b class="num">${$m(t.booked)}</b><span>expected from upcoming bookings</span></div>
       <div class="fig ${t.noshows ? 'hot' : ''}"><b class="num">${$m(t.noshowLost)}</b><span>lost to ${plural(t.noshows, 'no-show')}</span></div>
       <div class="fig"><b>${t.customers ? pct(t.returning, t.customers) : 0}%</b><span>of ${plural(t.customers, 'customer')} came back</span></div>
       <div class="fig"><b>${t.newCustomers}</b><span>new sign-ups${t.referred ? `, ${t.referred} by invite` : ''}</span></div>
     </div>
     <div class="grid2">
-      <div class="card chart"><h2>Last six months</h2><p class="small mute">Money from finished visits. Hover a bar for the amount.</p>
+      <div class="card chart"><h2>Last six months</h2><p class="small mute">Money taken, after refunds. Hover a bar for the amount.</p>
         <div class="bars" role="img" aria-label="${esc(r.months.map((m) => `${shortMonth(m.month)}: ${money(m.revenue, cur)}`).join(', '))}">${r.months.map((m) => `<div class="b ${m.month === month ? 'today' : ''}" title="${esc(monthName(m.month))}: ${esc(money(m.revenue, cur))}, ${plural(m.visits, 'visit')}"><em>${esc(money(m.revenue, ''))}</em><i data-h="${(m.revenue / maxM) * 100}"></i><span>${shortMonth(m.month)}</span></div>`).join('')}</div></div>
-      <div class="card chart"><h2>Day by day</h2><p class="small mute">${esc(monthName(month))}. Spot the quiet days, then put a deal on them.</p>
+      <div class="card chart"><h2>Day by day</h2><p class="small mute">${esc(monthName(month))}. Money counts on the day it was taken, in ${esc(r.tz || 'shop')} time. Spot the quiet days, then put a deal on them.</p>
         <div class="bars thin" role="img" aria-label="Revenue per day">${r.days.map((d) => `<div class="b" title="${esc(niceDate(d.date))}: ${esc(money(d.revenue, cur))}"><em></em><i data-h="${(d.revenue / maxD) * 100}"></i><span>${Number(d.date.slice(8)) % 5 === 1 ? Number(d.date.slice(8)) : ''}</span></div>`).join('')}</div></div>
     </div>
     <div class="grid2 section">
       <div class="stack"><h2>By barber</h2>${table(r.barbers, [['Barber', (x) => `<strong>${esc(x.name)}</strong>`], ['Visits', (x) => x.visits, 'num'], ['Money', (x) => $m(x.revenue), 'num']], 'No finished visits this month.')}</div>
       <div class="stack"><h2>By service</h2>${table(r.services, [['Service', (x) => `<strong>${esc(x.name)}</strong>`], ['Visits', (x) => x.visits, 'num'], ['Money', (x) => $m(x.revenue), 'num']], 'No finished visits this month.')}</div>
+      <div class="stack"><h2>How people paid</h2>${table(r.methods, [['Method', (x) => esc(METHOD_NAME[x.method] || x.method)], ['Money', (x) => $m(x.revenue), 'num']], 'No payments recorded this month.')}</div>
       <div class="stack"><h2>Deals used</h2>${table(r.promos, [['Deal', (x) => esc(x.name)], ['Bookings', (x) => x.uses, 'num'], ['Given', (x) => $m(x.given), 'num'], ['Brought in', (x) => $m(x.revenue), 'num']], 'No deals used this month. Add one under Deals and codes.')}</div>
       <div class="stack"><h2>Best customers</h2>${table(r.top, [['Customer', (x) => `<strong>${esc(x.name)}</strong>`], ['Visits', (x) => x.visits, 'num'], ['Spent', (x) => $m(x.spent), 'num']], 'Nobody yet this month.')}</div>
     </div>

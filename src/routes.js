@@ -1,9 +1,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { tx, slugify } from './db.js';
+import { tx, slugify, PAY_METHODS } from './db.js';
 import { createNotifier } from './notify.js';
-import { shopNow, isDate, addDays, dow, hm, toMin } from './time.js';
+import { shopNow, isDate, addDays, dow, hm, toMin, utcRange } from './time.js';
 import {
   HttpError, bad, str, int, bool, email, phone, password,
   hashPassword, verifyPassword, burnPasswordCheck, shortCode,
@@ -256,6 +256,9 @@ export function registerRoutes(app) {
       service: b.service, serviceId: b.service_id, barberId: b.barber_id, barber: b.barber_name, price: b.price, points: b.points,
       listPrice: b.list_price ?? b.price, discount: b.discount || 0, promo: b.promo_label || '',
       status: b.status, note: b.note, createdAt: b.created_at, shopId: b.shop_id,
+      source: b.source, completedAt: b.completed_at, cancelledAt: b.cancelled_at,
+      payment: { status: b.payment_status, method: b.payment_method, paid: b.paid_amount, refunded: b.refunded_amount,
+        due: b.status === 'cancelled' ? 0 : Math.max(0, b.price - (b.paid_amount - b.refunded_amount)), paidAt: b.paid_at, refundedAt: b.refunded_at },
       ...(b.shop_name !== undefined ? { shop: b.shop_name, shopSlug: b.shop_slug } : {}),
       ...(b.customer_name !== undefined ? { customer: { id: b.customer_id, name: b.customer_name, phone: b.customer_phone, email: b.customer_email } } : {}),
     };
@@ -279,7 +282,7 @@ export function registerRoutes(app) {
 
   function cancelBooking(b) {
     tx(db, () => {
-      q("UPDATE bookings SET status = 'cancelled', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(b.id);
+      q("UPDATE bookings SET status = 'cancelled', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), cancelled_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(b.id);
       q('DELETE FROM slots WHERE booking_id = ?').run(b.id);
     });
     freed(b.barber_id, b.date);
@@ -339,7 +342,7 @@ export function registerRoutes(app) {
       .filter((b) => minutesUntil(shopOf(b.shop_id), b.date, b.start_min) > 0);
     tx(db, () => {
       for (const b of future) {
-        q("UPDATE bookings SET status = 'cancelled' WHERE id = ?").run(b.id);
+        q("UPDATE bookings SET status = 'cancelled', cancelled_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(b.id);
         q('DELETE FROM slots WHERE booking_id = ?').run(b.id);
       }
       q("UPDATE redemptions SET status = 'cancelled' WHERE customer_id = ? AND status = 'asked'").run(uid);
@@ -620,8 +623,9 @@ export function registerRoutes(app) {
       if (pr.codeError && !pr.codeError.startsWith('A better deal')) throw bad(pr.codeError);
       let ref;
       do { ref = shortCode(6); } while (q('SELECT 1 FROM bookings WHERE ref = ?').get(ref));
-      const bid = Number(q(`INSERT INTO bookings (ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points, note, list_price, discount, promo_id, promo_label, shop_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(ref, ctx.user.id, barber.id, svc.id, svc.name, date, start, svc.mins, pr.price, svc.points, note, pr.list, pr.discount, pr.promoId, pr.label, s.id).lastInsertRowid);
+      // The menu price, discount and final price are copied onto the booking, so later menu changes never alter it.
+      const bid = Number(q(`INSERT INTO bookings (ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points, note, list_price, discount, promo_id, promo_label, shop_id, source, payment_status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', 'unpaid')`).run(ref, ctx.user.id, barber.id, svc.id, svc.name, date, start, svc.mins, pr.price, svc.points, note, pr.list, pr.discount, pr.promoId, pr.label, s.id).lastInsertRowid);
       claimSlots(barber.id, date, stepsOf(s, start, svc.mins), { booking: bid });
       q('DELETE FROM waitlist WHERE customer_id = ? AND date = ? AND shop_id = ?').run(ctx.user.id, date, s.id);
       return bid;
@@ -713,7 +717,8 @@ export function registerRoutes(app) {
     if (b.status !== 'booked') throw conflict('This booking has already been closed.');
     if (b.date > shopNow(s.tz).date) throw conflict('You can only close a booking on or after its day.');
     const referral = tx(db, () => {
-      q("UPDATE bookings SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? AND status = 'booked'").run(status, b.id);
+      q(`UPDATE bookings SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+        completed_at = CASE WHEN ? = 'completed' THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE completed_at END WHERE id = ? AND status = 'booked'`).run(status, status, b.id);
       if (status === 'completed' && b.points > 0) {
         q("INSERT INTO points (customer_id, delta, kind, label, booking_id, created_by, shop_id) VALUES (?, ?, 'visit', ?, ?, ?, ?)")
           .run(b.customer_id, b.points, b.service, b.id, ctx.user.id, b.shop_id);
@@ -759,6 +764,96 @@ export function registerRoutes(app) {
     return { ok: true };
   });
 
+  // ======================= payments: what the customer actually paid =======================
+  // A booking's payment status follows from what was paid and refunded against its price.
+  function payStatus(price, paid, refunded) {
+    if (!paid) return 'unpaid';
+    if (refunded) return refunded >= paid ? 'refunded' : 'partially_refunded';
+    return paid >= price ? 'paid' : 'partially_paid';
+  }
+  const PAYMENTS_SELECT = `SELECT p.id, p.kind, p.amount, p.method, p.note, p.created_at AS at, u.name AS by
+    FROM payments p LEFT JOIN users u ON u.id = p.created_by WHERE p.booking_id = ? ORDER BY p.id`;
+  const staffBooking = (id) => serialBooking(q(BOOKING_STAFF_SELECT + ' WHERE b.id = ?').get(id));
+
+  // Paying with a gift card takes the money off the card in the same step, so the card and the booking always agree.
+  function spendGiftCard(ctx, b, amount) {
+    const g = q('SELECT * FROM gift_cards WHERE code = ? AND shop_id = ?').get(giftCode(ctx.body.giftCode), b.shop_id);
+    if (!g) throw notFound('No gift card with that code at this shop.');
+    if (!g.active) throw conflict('This gift card was cancelled.');
+    if (g.expires && g.expires < shopNow(shopOf(b.shop_id).tz).date) throw conflict(`This gift card expired on ${niceDay(g.expires)}.`);
+    if (!q('UPDATE gift_cards SET balance = balance - ? WHERE id = ? AND balance >= ?').run(amount, g.id, amount).changes) throw conflict(`Only ${g.balance} left on this card.`);
+    q("INSERT INTO gift_moves (card_id, kind, delta, booking_id, note, created_by) VALUES (?, 'use', ?, ?, ?, ?)").run(g.id, -amount, b.id, `Paid booking ${b.ref}`, ctx.user.id);
+  }
+
+  shared('GET', '/api/bookings/:id/payments', STAFF_AUTH, '/api/admin/bookings/:id/payments', (ctx) => {
+    const b = getBooking(ctx.params.id);
+    canStaffTouch(ctx.user, b);
+    return { booking: staffBooking(b.id), payments: q(PAYMENTS_SELECT).all(b.id) };
+  });
+
+  // Record money taken (cash included) or given back. Barbers may take payment for their own chair; refunds are for the owner.
+  shared('POST', '/api/bookings/:id/payments', STAFF_AUTH, '/api/admin/bookings/:id/payments', (ctx) => {
+    rate(ctx, 'pay', 120, 60 * 60_000);
+    const b = getBooking(ctx.params.id);
+    canStaffTouch(ctx.user, b);
+    const kind = ctx.body.kind === 'refund' ? 'refund' : 'payment';
+    if (kind === 'refund' && ctx.user.role === 'barber') throw new HttpError(403, 'Only the shop owner can give refunds.');
+    const requestId = ctx.body.requestId ? str(ctx.body.requestId, 'Request id', { max: 64 }) : null;
+    if (requestId) {
+      const dup = q('SELECT booking_id FROM payments WHERE request_id = ?').get(requestId);
+      if (dup && dup.booking_id !== b.id) throw conflict('That request was already used for another booking.');
+      if (dup) return { duplicate: true, booking: staffBooking(b.id), payments: q(PAYMENTS_SELECT).all(b.id) };
+    }
+    const amount = int(ctx.body.amount, 'Amount', { min: 1, max: 1_000_000 });
+    const method = ctx.body.method;
+    if (!PAY_METHODS.includes(method)) throw bad('Pick how the money was paid.');
+    const note = str(ctx.body.note, 'Note', { max: 160, required: false });
+    const cur = shopOf(b.shop_id).currency;
+    tx(db, () => {
+      const x = q('SELECT * FROM bookings WHERE id = ?').get(b.id);
+      const net = x.paid_amount - x.refunded_amount;
+      if (kind === 'payment') {
+        if (x.status === 'cancelled') throw conflict('This booking was cancelled, so nothing is owed.');
+        const due = x.price - net;
+        if (amount > due) throw conflict(due > 0 ? `Only ${cur} ${due} is owed on this booking. Record tips outside the app.` : 'This booking is already paid in full.');
+        if (method === 'gift_card') spendGiftCard(ctx, x, amount);
+      } else {
+        if (method === 'gift_card') throw bad('Refunds go back as cash or the way they paid, not onto a gift card.');
+        if (amount > net) throw conflict(net > 0 ? `Only ${cur} ${net} has been paid, so that is the most you can refund.` : 'Nothing has been paid on this booking yet.');
+      }
+      q('INSERT INTO payments (shop_id, booking_id, kind, amount, method, note, request_id, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(x.shop_id, x.id, kind, amount, method, note, requestId, ctx.user.id);
+      const paid = x.paid_amount + (kind === 'payment' ? amount : 0), refunded = x.refunded_amount + (kind === 'refund' ? amount : 0);
+      const methods = q("SELECT DISTINCT method FROM payments WHERE booking_id = ? AND kind = 'payment'").all(x.id).map((m) => m.method);
+      q(`UPDATE bookings SET paid_amount = ?, refunded_amount = ?, payment_status = ?, payment_method = ?,
+          paid_at = CASE WHEN ? = 'payment' THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE paid_at END,
+          refunded_at = CASE WHEN ? = 'refund' THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE refunded_at END,
+          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`)
+        .run(paid, refunded, payStatus(x.price, paid, refunded), methods.length > 1 ? 'mixed' : methods[0] ?? null, kind, kind, x.id);
+    });
+    audit(ctx, `booking.${kind}`, `#${b.id} ${amount} ${method}`);
+    return { booking: staffBooking(b.id), payments: q(PAYMENTS_SELECT).all(b.id) };
+  });
+
+  // ---------- money taken, by the shop's own calendar ----------
+  const monthEnd = (month) => `${month}-${String(new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 0)).getUTCDate()).padStart(2, '0')}`;
+  // Every payment and refund at a shop between two local days (inclusive). Times are stored in UTC and placed on the
+  // shop's calendar here, so a payment at 00:05 Kathmandu time on the 1st counts on the 1st.
+  function ledger(s, from, to) {
+    const [a, z] = utcRange(from, to, s.tz);
+    return q(`SELECT p.kind, p.amount, p.method, p.created_at, p.booking_id, b.barber_id, br.name AS barber, b.service, b.customer_id, u.name AS customer, b.promo_id
+        FROM payments p JOIN bookings b ON b.id = p.booking_id JOIN barbers br ON br.id = b.barber_id JOIN users u ON u.id = b.customer_id
+        WHERE p.shop_id = ? AND p.created_at >= ? AND p.created_at < ? ORDER BY p.id`).all(s.id, a, z)
+      .map((p) => ({ ...p, net: p.kind === 'payment' ? p.amount : -p.amount, day: shopNow(s.tz, new Date(p.created_at)).date }));
+  }
+  const sumNet = (rows) => rows.reduce((n, p) => n + p.net, 0);
+  // Still to come in: open bookings from now on, less anything already paid on them.
+  const expectedIn = (s) => {
+    const now = shopNow(s.tz);
+    return q(`SELECT COALESCE(SUM(MAX(price - (paid_amount - refunded_amount), 0)), 0) AS n FROM bookings
+      WHERE shop_id = ? AND status = 'booked' AND (date > ? OR (date = ? AND start_min > ?))`).get(s.id, now.date, now.date, now.min).n;
+  };
+
   // ======================= owner =======================
   shared('GET', '/api/owner/overview', OWNER, '/api/admin/today', (ctx) => {
     const s = ctxShop(ctx), now = shopNow(s.tz), month = now.date.slice(0, 7);
@@ -768,7 +863,8 @@ export function registerRoutes(app) {
       upcoming: one("SELECT COUNT(*) AS n FROM bookings WHERE shop_id = ? AND status = 'booked' AND (date > ? OR (date = ? AND start_min > ?))", s.id, now.date, now.date, now.min),
       customers: one(`SELECT COUNT(*) AS n FROM users u WHERE u.role = 'customer' AND u.active = 1 AND ${KNOWS}`, s.id, s.id, s.id),
       points: one('SELECT COALESCE(SUM(delta), 0) AS n FROM points WHERE shop_id = ?', s.id),
-      revenue: one("SELECT COALESCE(SUM(price), 0) AS n FROM bookings WHERE shop_id = ? AND status = 'completed' AND substr(date, 1, 7) = ?", s.id, month),
+      revenue: sumNet(ledger(s, month + '-01', monthEnd(month))),
+      expected: expectedIn(s),
       awaiting: one("SELECT COUNT(*) AS n FROM bookings WHERE shop_id = ? AND status = 'booked' AND (date < ? OR (date = ? AND start_min + mins <= ?))", s.id, now.date, now.date, now.min),
       requests: one("SELECT COUNT(*) AS n FROM redemptions WHERE shop_id = ? AND status = 'asked'", s.id),
     };
@@ -840,7 +936,7 @@ export function registerRoutes(app) {
     const history = q('SELECT COUNT(*) AS n FROM bookings WHERE barber_id = ?').get(b.id).n;
     let deleted = false;
     tx(db, () => {
-      for (const x of upcoming) { q("UPDATE bookings SET status = 'cancelled', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(x.id); q('DELETE FROM slots WHERE booking_id = ?').run(x.id); }
+      for (const x of upcoming) { q("UPDATE bookings SET status = 'cancelled', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), cancelled_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(x.id); q('DELETE FROM slots WHERE booking_id = ?').run(x.id); }
       q('DELETE FROM slots WHERE barber_id = ?').run(b.id);
       q('DELETE FROM blocks WHERE barber_id = ?').run(b.id);
       if (b.user_id && disableLogin) { q('UPDATE users SET active = 0 WHERE id = ?').run(b.user_id); q('DELETE FROM sessions WHERE user_id = ?').run(b.user_id); }
@@ -1116,52 +1212,73 @@ export function registerRoutes(app) {
   });
 
   // ---------- money report for one month ----------
+  // Revenue is money actually taken minus refunds, on the day it was taken (shop time). Visits and no-shows go by the
+  // appointment day. Finished visits with no payment recorded are shown apart, never counted as revenue.
   shared('GET', '/api/owner/report', OWNER, '/api/admin/report', (ctx) => {
     const s = ctxShop(ctx), now = shopNow(s.tz), sid = s.id;
     const month = ctx.query.get('month') || now.date.slice(0, 7);
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw bad('Month must look like 2026-01.');
-    const from = month + '-01', to = month + '-31';
+    const from = month + '-01', to = monthEnd(month);
     const one = (sql, ...a) => q(sql).get(...a).n;
-    // Every query below is limited to this one shop through `done` or an explicit shop_id.
-    const done = `shop_id = ${Number(sid)} AND status = 'completed' AND date BETWEEN ? AND ?`;
-    const revenue = one(`SELECT COALESCE(SUM(price), 0) AS n FROM bookings WHERE ${done}`, from, to);
-    const visits = one(`SELECT COUNT(*) AS n FROM bookings WHERE ${done}`, from, to);
-    const customersSeen = q(`SELECT DISTINCT customer_id AS id FROM bookings WHERE ${done}`).all(from, to);
+    const done = "shop_id = ? AND status = 'completed' AND date BETWEEN ? AND ?";
+    const money = ledger(s, from, to);
+    const revenue = sumNet(money);
+    const visits = one(`SELECT COUNT(*) AS n FROM bookings WHERE ${done}`, sid, from, to);
+    const paidBookings = new Set(money.filter((p) => p.kind === 'payment').map((p) => p.booking_id)).size;
+    const customersSeen = q(`SELECT DISTINCT customer_id AS id FROM bookings WHERE ${done}`).all(sid, from, to);
     const returning = customersSeen.filter((c) => q("SELECT 1 FROM bookings WHERE customer_id = ? AND shop_id = ? AND status = 'completed' AND date < ?").get(c.id, sid, from)).length;
-    // Month labels for the trend: this month and the five before it.
+    const unrecorded = q(`SELECT COUNT(*) AS n, COALESCE(SUM(price - (paid_amount - refunded_amount)), 0) AS due FROM bookings
+      WHERE ${done} AND payment_status IN ('unknown','unpaid','partially_paid') AND price > paid_amount - refunded_amount`).get(sid, from, to);
+    const group = (rows, key, label) => {
+      const m = new Map();
+      for (const p of rows) { const k = p[key]; const g = m.get(k) || { key: k, name: p[label], revenue: 0 }; g.revenue += p.net; m.set(k, g); }
+      return m;
+    };
+    // Six months of money in, oldest first.
     const months = [];
-    for (let i = 5, [y, m] = month.split('-').map(Number); i >= 0; i--) {
-      const d = new Date(Date.UTC(y, m - 1 - i, 1)), key = d.toISOString().slice(0, 7);
-      months.push({ month: key, revenue: one(`SELECT COALESCE(SUM(price), 0) AS n FROM bookings WHERE ${done}`, key + '-01', key + '-31'), visits: one(`SELECT COUNT(*) AS n FROM bookings WHERE ${done}`, key + '-01', key + '-31') });
+    for (let i = 5, [y, mo] = month.split('-').map(Number); i >= 0; i--) {
+      const key = new Date(Date.UTC(y, mo - 1 - i, 1)).toISOString().slice(0, 7);
+      months.push({ month: key, revenue: key === month ? revenue : sumNet(ledger(s, key + '-01', monthEnd(key))), visits: one(`SELECT COUNT(*) AS n FROM bookings WHERE ${done}`, sid, key + '-01', monthEnd(key)) });
     }
-    const daily = Object.fromEntries(q(`SELECT date, SUM(price) AS n FROM bookings WHERE ${done} GROUP BY date`).all(from, to).map((x) => [x.date, x.n]));
-    const lastDay = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 0)).getUTCDate();
+    const daily = group(money, 'day', 'day');
+    const lastDay = Number(to.slice(8));
+    const byBarber = group(money, 'barber_id', 'barber'), byService = group(money, 'service', 'service'), byCustomer = group(money, 'customer_id', 'customer'), byPromo = group(money, 'promo_id', 'promo_id');
+    const visitsBy = (col) => new Map(q(`SELECT ${col} AS k, COUNT(*) AS n, SUM(discount) AS d FROM bookings WHERE ${done} GROUP BY ${col}`).all(sid, from, to).map((x) => [x.k, x]));
+    const barberVisits = visitsBy('barber_id'), serviceVisits = visitsBy('service');
+    const barberNames = new Map(q('SELECT id, name FROM barbers WHERE shop_id = ?').all(sid).map((b) => [b.id, b.name]));
+    const merge = (money, visits, name) => [...new Set([...money.keys(), ...visits.keys()])]
+      .map((k) => ({ name: money.get(k)?.name ?? name(k), visits: visits.get(k)?.n || 0, revenue: money.get(k)?.revenue || 0, discounts: visits.get(k)?.d || 0 }))
+      .sort((a, b) => b.revenue - a.revenue || b.visits - a.visits);
     return {
-      month, currency: s.currency,
+      month, currency: s.currency, tz: s.tz,
       totals: {
-        revenue, visits, avg: visits ? Math.round(revenue / visits) : 0,
-        discounts: one(`SELECT COALESCE(SUM(discount), 0) AS n FROM bookings WHERE ${done}`, from, to),
+        revenue, visits, avg: paidBookings ? Math.round(revenue / paidBookings) : 0,
+        gross: money.filter((p) => p.kind === 'payment').reduce((n, p) => n + p.amount, 0),
+        refunds: money.filter((p) => p.kind === 'refund').reduce((n, p) => n + p.amount, 0),
+        unrecorded: unrecorded.due, unrecordedVisits: unrecorded.n,
+        discounts: one(`SELECT COALESCE(SUM(discount), 0) AS n FROM bookings WHERE ${done}`, sid, from, to),
         noshows: one("SELECT COUNT(*) AS n FROM bookings WHERE shop_id = ? AND status = 'noshow' AND date BETWEEN ? AND ?", sid, from, to),
         noshowLost: one("SELECT COALESCE(SUM(price), 0) AS n FROM bookings WHERE shop_id = ? AND status = 'noshow' AND date BETWEEN ? AND ?", sid, from, to),
         cancelled: one("SELECT COUNT(*) AS n FROM bookings WHERE shop_id = ? AND status = 'cancelled' AND date BETWEEN ? AND ?", sid, from, to),
         customers: customersSeen.length, returning,
         newCustomers: one("SELECT COUNT(*) AS n FROM users WHERE role = 'customer' AND shop_id = ? AND substr(created_at, 1, 7) = ?", sid, month),
         referred: one("SELECT COUNT(*) AS n FROM users WHERE role = 'customer' AND shop_id = ? AND referred_by IS NOT NULL AND substr(created_at, 1, 7) = ?", sid, month),
-        booked: one("SELECT COALESCE(SUM(price), 0) AS n FROM bookings WHERE shop_id = ? AND status = 'booked' AND (date > ? OR (date = ? AND start_min > ?))", sid, now.date, now.date, now.min),
+        booked: expectedIn(s),
         giftSold: one('SELECT COALESCE(SUM(amount), 0) AS n FROM gift_cards WHERE shop_id = ? AND substr(created_at, 1, 7) = ?', sid, month),
         giftUsed: one("SELECT COALESCE(-SUM(m.delta), 0) AS n FROM gift_moves m JOIN gift_cards g ON g.id = m.card_id WHERE g.shop_id = ? AND m.kind = 'use' AND substr(m.created_at, 1, 7) = ?", sid, month),
         giftOutstanding: one('SELECT COALESCE(SUM(balance), 0) AS n FROM gift_cards WHERE shop_id = ? AND active = 1 AND (expires IS NULL OR expires >= ?)', sid, now.date),
         waitlist: one('SELECT COUNT(*) AS n FROM waitlist WHERE shop_id = ? AND date BETWEEN ? AND ?', sid, from, to),
       },
       months,
-      days: Array.from({ length: lastDay }, (_, i) => { const d = `${month}-${String(i + 1).padStart(2, '0')}`; return { date: d, revenue: daily[d] || 0 }; }),
-      barbers: q(`SELECT br.name, COUNT(*) AS visits, SUM(b.price) AS revenue, SUM(b.discount) AS discounts FROM bookings b JOIN barbers br ON br.id = b.barber_id
-        WHERE b.shop_id = ? AND b.status = 'completed' AND b.date BETWEEN ? AND ? GROUP BY b.barber_id ORDER BY revenue DESC`).all(sid, from, to),
-      services: q(`SELECT service AS name, COUNT(*) AS visits, SUM(price) AS revenue FROM bookings WHERE ${done} GROUP BY service ORDER BY revenue DESC`).all(from, to),
-      promos: q(`SELECT promo_label AS name, COUNT(*) AS uses, SUM(discount) AS given, SUM(price) AS revenue FROM bookings
-        WHERE shop_id = ? AND promo_id IS NOT NULL AND status != 'cancelled' AND date BETWEEN ? AND ? GROUP BY promo_id ORDER BY uses DESC`).all(sid, from, to),
-      top: q(`SELECT u.name, COUNT(*) AS visits, SUM(b.price) AS spent FROM bookings b JOIN users u ON u.id = b.customer_id
-        WHERE b.shop_id = ? AND b.status = 'completed' AND b.date BETWEEN ? AND ? GROUP BY b.customer_id ORDER BY spent DESC LIMIT 5`).all(sid, from, to),
+      days: Array.from({ length: lastDay }, (_, i) => { const d = `${month}-${String(i + 1).padStart(2, '0')}`; return { date: d, revenue: daily.get(d)?.revenue || 0 }; }),
+      methods: [...group(money, 'method', 'method').values()].map((g) => ({ method: g.key, revenue: g.revenue })).sort((a, b) => b.revenue - a.revenue),
+      barbers: merge(byBarber, barberVisits, (k) => barberNames.get(k) || 'Removed barber'),
+      services: merge(byService, serviceVisits, (k) => k).map(({ discounts, ...x }) => x),
+      promos: q(`SELECT promo_id AS id, promo_label AS name, COUNT(*) AS uses, SUM(discount) AS given FROM bookings
+        WHERE shop_id = ? AND promo_id IS NOT NULL AND status != 'cancelled' AND date BETWEEN ? AND ? GROUP BY promo_id ORDER BY uses DESC`).all(sid, from, to)
+        .map(({ id, ...x }) => ({ ...x, revenue: byPromo.get(id)?.revenue || 0 })),
+      top: [...byCustomer.values()].sort((a, b) => b.revenue - a.revenue).slice(0, 5)
+        .map((c) => ({ name: c.name, visits: q(`SELECT COUNT(*) AS n FROM bookings WHERE ${done} AND customer_id = ?`).get(sid, from, to, c.key).n, spent: c.revenue })),
     };
   });
 
@@ -1189,7 +1306,7 @@ export function registerRoutes(app) {
       sessions: q('SELECT COUNT(*) AS n FROM sessions WHERE expires_at > ?').get(Date.now()).n,
       locked: q('SELECT COUNT(*) AS n FROM users WHERE locked_until > ?').get(Date.now()).n,
       failed24h: q("SELECT COUNT(*) AS n FROM audit WHERE action LIKE '%login.failed' AND created_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 day')").get().n,
-      revenue: q("SELECT COALESCE(SUM(price), 0) AS n FROM bookings WHERE shop_id = ? AND status = 'completed'").get(s.id).n,
+      revenue: q("SELECT COALESCE(SUM(CASE kind WHEN 'payment' THEN amount ELSE -amount END), 0) AS n FROM payments WHERE shop_id = ?").get(s.id).n,
       shop: s,
       shops: q('SELECT COUNT(*) AS n FROM shops WHERE active = 1').get().n,
     };

@@ -162,10 +162,14 @@ test('money report counts what was actually paid, and admin sees it too', async 
   const bid = pastVisit(uid, 'REP001', 500);
   app.db.prepare('UPDATE bookings SET price = 400, list_price = 500, discount = 100 WHERE id = ?').run(bid);
   await owner.call('POST', `/api/bookings/${bid}/status`, { status: 'completed' });
-  const month = addDays(today(), -1).slice(0, 7);
+  const month = addDays(today(), -1).slice(0, 7), paidMonth = today().slice(0, 7);
+  const before = (await owner.call('GET', `/api/owner/report?month=${paidMonth}`)).data.totals.revenue;
+  // Finishing the visit is not money in; recording the payment is.
+  assert.equal((await owner.call('POST', `/api/bookings/${bid}/payments`, { amount: 400, method: 'cash' })).status, 200);
+  const paid = await owner.call('GET', `/api/owner/report?month=${paidMonth}`);
+  assert.equal(paid.data.totals.revenue, before + 400);
   const r = await owner.call('GET', `/api/owner/report?month=${month}`);
   assert.equal(r.status, 200);
-  assert.ok(r.data.totals.revenue >= 400);
   assert.ok(r.data.totals.discounts >= 100);
   assert.equal(r.data.months.length, 6);
   assert.equal(r.data.months.at(-1).month, month);

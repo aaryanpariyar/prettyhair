@@ -36,3 +36,17 @@ export function toMin(t) {
   const [h, m] = t.split(':').map(Number);
   return h < 24 && m < 60 ? h * 60 + m : NaN;
 }
+
+// The UTC instant (ms) of a wall-clock time in a time zone, e.g. midnight in Kathmandu. Handles any zone, DST included.
+export function zonedToUtc(date, min, tz) {
+  const [y, m, d] = date.split('-').map(Number);
+  const wall = Date.UTC(y, m - 1, d, 0, min);
+  const offset = (t) => { const n = shopNow(tz, new Date(t)); const [yy, mm, dd] = n.date.split('-').map(Number); return Date.UTC(yy, mm - 1, dd, 0, n.min) - Math.floor(t / 60_000) * 60_000; };
+  const first = wall - offset(wall);
+  return wall - offset(first);
+}
+
+// Local days from..to (inclusive) in tz, as a half-open UTC range of ISO strings for comparing with stored UTC times.
+export function utcRange(from, to, tz) {
+  return [new Date(zonedToUtc(from, 0, tz)).toISOString(), new Date(zonedToUtc(addDays(to, 1), 0, tz)).toISOString()];
+}

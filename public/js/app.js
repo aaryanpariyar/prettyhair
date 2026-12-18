@@ -6,6 +6,7 @@ import { shopForm, readShopForm } from './shopform.js';
 import { setupInstall } from './install.js';
 import { pushState, enablePush, disablePush, syncPush, forgetDevice } from './push.js';
 import { growthView } from './growth.js';
+import { payTag, payButtons, payDialog } from './pay.js';
 
 const SVG = {
   book: '<path d="M8 16 17 3M16 16 7 3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="18" r="3"/>',
@@ -397,11 +398,11 @@ VIEWS.desk = async () => {
   const appt = (b) => {
     const awaiting = b.status === 'booked' && isPast(b), canClose = b.status === 'booked' && b.date <= now.date;
     return `<div class="appt ${b.status}${awaiting ? ' awaiting' : ''}" data-r="${rowOf(b.start)}" data-span="${Math.ceil(b.mins / step)}">
-      <div class="row"><span class="t">${esc(b.time)}–${esc(b.end)}</span><span class="grow"></span>${statusTag(b)}</div>
+      <div class="row"><span class="t">${esc(b.time)}–${esc(b.end)}</span><span class="grow"></span>${statusTag(b)}${payTag(b, cur())}</div>
       <div><strong>${esc(b.customer.name)}</strong> · <a href="tel:${esc(b.customer.phone.replace(/\s/g, ''))}">${esc(b.customer.phone)}</a></div>
       <div class="small mute">${esc(b.service)} · ${esc(money(b.price, cur()))}${b.discount ? ` <span class="tag">${esc(b.promo)} −${esc(money(b.discount, cur()))}</span>` : ''} · ref ${esc(b.ref)}</div>
       ${b.note ? `<div class="small">“${esc(b.note)}”</div>` : ''}
-      ${b.status === 'booked' ? `<div class="acts">${canClose ? `<button class="btn teal sm" data-act="done" data-id="${b.id}">Done +${b.points}</button><button class="btn ghost sm" data-act="noshow" data-id="${b.id}">No-show</button>` : ''}<button class="btn danger sm" data-act="dcancel" data-id="${b.id}">Cancel</button></div>` : ''}</div>`;
+      <div class="acts">${b.status === 'booked' ? `${canClose ? `<button class="btn teal sm" data-act="done" data-id="${b.id}">Done +${b.points}</button><button class="btn ghost sm" data-act="noshow" data-id="${b.id}">No-show</button>` : ''}<button class="btn danger sm" data-act="dcancel" data-id="${b.id}">Cancel</button>` : ''}${payButtons(b, me.role)}</div></div>`;
   };
   const lane = (br) => {
     let h = '';
@@ -429,14 +430,14 @@ VIEWS.desk = async () => {
     ${ov ? `<div class="figs">
       <div class="fig"><b>${ov.today}</b><span>still to come today</span></div><div class="fig"><b>${ov.upcoming}</b><span>upcoming in total</span></div>
       <div class="fig ${ov.awaiting ? 'hot' : ''}"><b>${ov.awaiting}</b><span>awaiting check-off</span></div><div class="fig"><b>${ov.customers}</b><span>customers</span></div>
-      <div class="fig"><b class="num">${esc(money(ov.revenue, cur()))}</b><span>done this month</span></div><div class="fig ${ov.requests ? 'hot' : ''}"><b>${ov.requests}</b><span>reward requests</span></div></div>` : ''}
+      <div class="fig"><b class="num">${esc(money(ov.revenue, cur()))}</b><span>taken this month, after refunds</span></div><div class="fig"><b class="num">${esc(money(ov.expected, cur()))}</b><span>expected from upcoming bookings</span></div><div class="fig ${ov.requests ? 'hot' : ''}"><b>${ov.requests}</b><span>reward requests</span></div></div>` : ''}
     <div id="pushNudge"></div>
     <p class="mute small">${plural(live.filter((b) => b.status === 'booked').length, 'booking')} open. Tap a free time to block it for a walk-in or a break. New online bookings show up here by themselves.</p>
     ${d.waiting ? `<p class="tag warn">${plural(d.waiting, 'customer')} on the waitlist for this day. Freeing a time pings them straight away.</p>` : ''}
     ${d.closed ? '<p class="tag warn">The shop is closed on this day.</p>' : ''}
     ${outside.length ? `<div class="section"><h2>Outside current hours</h2><div class="lane">${outside.map((b) => appt(b).replace(/data-r="[^"]*"/, '')).join('')}</div></div>` : ''}
     <div class="board section">${d.barbers.map((br) => `<div class="col"><div class="col-h"><span class="av">${esc(initials(br.name))}</span><h3>${esc(br.name)}</h3></div><div class="lane">${lane(br)}</div></div>`).join('') || empty('No active barbers. Add one under Shop.')}</div>
-    ${off.length ? `<div class="section"><h2>Cancelled and no-shows</h2><div class="list cancelled-list">${off.map((b) => `<div class="item"><span class="grow"><strong>${esc(b.time)}</strong> ${esc(b.customer.name)} · ${esc(b.service)} with ${esc(b.barber)}</span>${statusTag(b)}</div>`).join('')}</div></div>` : ''}`);
+    ${off.length ? `<div class="section"><h2>Cancelled and no-shows</h2><div class="list cancelled-list">${off.map((b) => `<div class="item"><span class="grow"><strong>${esc(b.time)}</strong> ${esc(b.customer.name)} · ${esc(b.service)} with ${esc(b.barber)}</span>${statusTag(b)}${payTag(b, cur())}${payButtons(b, me.role)}</div>`).join('')}</div></div>` : ''}`);
   for (const el of $$('[data-r]', V())) { const r = Number(el.dataset.r); if (r > 0) el.style.gridRow = `${r} / span ${el.dataset.span}`; }
   pushState().then((st) => {
     const box = $('#pushNudge');
@@ -604,6 +605,7 @@ document.addEventListener('click', async (e) => {
       case 'dtoday': deskDate = shopNow().date; await VIEWS.desk(); break;
       case 'block': t.disabled = true; await api('POST', '/api/blocks', { barberId: Number(t.dataset.b), date: deskDate, start: Number(t.dataset.m), mins: pub.shop.step }); toast(`Blocked ${hm(Number(t.dataset.m))}.`); await VIEWS.desk(); break;
       case 'unblock': t.disabled = true; await api('DELETE', `/api/blocks/${id}`); toast('Time freed.'); await VIEWS.desk(); break;
+      case 'pay': case 'refund': await payDialog({ base: '/api', id: Number(id), kind: t.dataset.act === 'refund' ? 'refund' : 'payment', cur: cur(), onDone: () => VIEWS.desk().catch(fail) }); break;
       case 'done': { t.disabled = true; const r = await api('POST', `/api/bookings/${id}/status`, { status: 'completed' }); const b = t.getBoundingClientRect(); burst(b.left + b.width / 2, b.top, 40); toast(r.points ? `Done. ${r.points} points added.` : 'Marked done.'); await VIEWS.desk(); break; }
       case 'noshow': if (await confirmBox('Mark as no-show?', 'No points are given and the time is freed.', 'No-show')) { await api('POST', `/api/bookings/${id}/status`, { status: 'noshow' }); await VIEWS.desk(); } break;
       case 'dcancel': {

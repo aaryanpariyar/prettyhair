@@ -163,6 +163,7 @@ export function openDb(file) {
   migrate(db);
   seedShop(db);
   migrateShops(db);
+  migratePayments(db);
   if (file !== ':memory:') { try { fs.chmodSync(file, 0o600); } catch { /* not fatal */ } }
   return db;
 }
@@ -327,6 +328,48 @@ function migrateShops(db) {
     CREATE INDEX IF NOT EXISTS promos_shop ON promos(shop_id);
     CREATE INDEX IF NOT EXISTS gift_cards_shop ON gift_cards(shop_id);
     CREATE INDEX IF NOT EXISTS waitlist_shop_day ON waitlist(shop_id, date);
+  `);
+}
+
+// ---------- money ----------
+// What each booking was charged and paid. Amounts are whole rupees in INTEGER columns, never floats.
+// Every payment and refund is one row in `payments` (rows are only ever added); the booking keeps running totals
+// and a status so lists stay fast. Bookings from before this existed keep payment_status 'unknown': nothing is guessed.
+export const PAY_STATUSES = ['unknown', 'unpaid', 'partially_paid', 'paid', 'partially_refunded', 'refunded'];
+export const PAY_METHODS = ['cash', 'card', 'esewa', 'khalti', 'fonepay', 'bank', 'gift_card', 'other'];
+export const SOURCES = ['unknown', 'online', 'walk_in', 'phone', 'staff'];
+
+function migratePayments(db) {
+  const cols = new Set(db.prepare('PRAGMA table_info(bookings)').all().map((c) => c.name));
+  const add = (col, def) => { if (!cols.has(col)) db.exec(`ALTER TABLE bookings ADD COLUMN ${col} ${def}`); };
+  const list = (a) => a.map((x) => `'${x}'`).join(',');
+  add('source', `TEXT NOT NULL DEFAULT 'unknown' CHECK (source IN (${list(SOURCES)}))`);
+  add('payment_status', `TEXT NOT NULL DEFAULT 'unknown' CHECK (payment_status IN (${list(PAY_STATUSES)}))`);
+  add('payment_method', 'TEXT');
+  add('paid_amount', 'INTEGER NOT NULL DEFAULT 0');
+  add('refunded_amount', 'INTEGER NOT NULL DEFAULT 0');
+  // UTC times, like created_at. NULL means it has not happened, or happened before it was recorded.
+  add('completed_at', 'TEXT');
+  add('cancelled_at', 'TEXT');
+  add('paid_at', 'TEXT');
+  add('refunded_at', 'TEXT');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS payments (
+      id         INTEGER PRIMARY KEY,
+      shop_id    INTEGER NOT NULL REFERENCES shops(id),
+      booking_id INTEGER NOT NULL REFERENCES bookings(id),
+      kind       TEXT NOT NULL CHECK (kind IN ('payment','refund')),
+      amount     INTEGER NOT NULL CHECK (amount > 0),
+      method     TEXT NOT NULL CHECK (method IN (${list(PAY_METHODS)})),
+      note       TEXT NOT NULL DEFAULT '',
+      -- Sent by the page with each submission. A repeat of the same id (a double tap, a retry) records nothing new.
+      request_id TEXT UNIQUE,
+      created_by INTEGER REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    );
+    CREATE INDEX IF NOT EXISTS payments_shop_time ON payments(shop_id, created_at);
+    CREATE INDEX IF NOT EXISTS payments_booking ON payments(booking_id);
+    CREATE INDEX IF NOT EXISTS bookings_shop_pay ON bookings(shop_id, payment_status, date);
   `);
 }
 

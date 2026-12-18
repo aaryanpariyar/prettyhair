@@ -2,6 +2,7 @@ import { $, $$, esc, api, setCsrf, setShop, currentShop, toast, fail, openDialog
 import { floatField } from './fx.js';
 import { shopForm, readShopForm } from './shopform.js';
 import { growthView } from './growth.js';
+import { payTag, payButtons, payDialog } from './pay.js';
 
 const ROLES = ['admin', 'owner', 'barber', 'customer'];
 const STAFF_ROLES = ['owner', 'barber'];
@@ -53,7 +54,7 @@ VIEWS.overview = async () => {
       <div class="fig"><b>${(s.byRole.owner || 0) + (s.byRole.admin || 0)}</b><span>owners and admins</span></div>
       <div class="fig"><b>${s.byStatus.booked || 0}</b><span>open bookings</span></div>
       <div class="fig"><b>${s.byStatus.completed || 0}</b><span>completed visits</span></div>
-      <div class="fig"><b class="num">${esc(money(s.revenue, s.shop.currency))}</b><span>revenue, all time</span></div>
+      <div class="fig"><b class="num">${esc(money(s.revenue, s.shop.currency))}</b><span>taken, all time, after refunds</span></div>
     </div>
     <div class="grid2">
       <div class="card chart"><h2>Bookings per day</h2><p class="small mute">Last two weeks and the week ahead, cancellations left out. Hover a bar for its count.</p>
@@ -236,11 +237,11 @@ VIEWS.today = async () => {
   const appt = (b) => {
     const canClose = b.status === 'booked' && b.date <= now.date;
     return `<div class="appt ${b.status}${b.status === 'booked' && past(b) ? ' awaiting' : ''}" data-r="${rowOf(b.start)}" data-span="${Math.ceil(b.mins / step)}">
-      <div class="row"><span class="t">${esc(b.time)}–${esc(b.end)}</span><span class="grow"></span>${tag(b)}</div>
+      <div class="row"><span class="t">${esc(b.time)}–${esc(b.end)}</span><span class="grow"></span>${tag(b)}${payTag(b, cur)}</div>
       <div><strong>${esc(b.customer.name)}</strong> · ${esc(b.customer.phone)}</div>
       <div class="small mute">${esc(b.service)} · ${esc(money(b.price, cur))} · ref ${esc(b.ref)}</div>
       ${b.note ? `<div class="small">“${esc(b.note)}”</div>` : ''}
-      ${b.status === 'booked' ? `<div class="acts">${canClose ? `<button class="btn teal sm" data-act="done" data-id="${b.id}">Done +${b.points}</button><button class="btn ghost sm" data-act="noshow" data-id="${b.id}">No-show</button>` : ''}<button class="btn danger sm" data-act="dcancel" data-id="${b.id}">Cancel</button></div>` : ''}</div>`;
+      <div class="acts">${b.status === 'booked' ? `${canClose ? `<button class="btn teal sm" data-act="done" data-id="${b.id}">Done +${b.points}</button><button class="btn ghost sm" data-act="noshow" data-id="${b.id}">No-show</button>` : ''}<button class="btn danger sm" data-act="dcancel" data-id="${b.id}">Cancel</button>` : ''}${payButtons(b, 'admin')}</div></div>`;
   };
   const lane = (br) => {
     let h = '';
@@ -263,12 +264,12 @@ VIEWS.today = async () => {
     <div class="figs">
       <div class="fig"><b>${ov.today}</b><span>still to come today</span></div><div class="fig"><b>${ov.upcoming}</b><span>upcoming in total</span></div>
       <div class="fig ${ov.awaiting ? 'hot' : ''}"><b>${ov.awaiting}</b><span>awaiting check-off</span></div><div class="fig"><b>${ov.customers}</b><span>customers</span></div>
-      <div class="fig"><b class="num">${esc(money(ov.revenue, cur))}</b><span>done this month</span></div><div class="fig ${ov.requests ? 'hot' : ''}"><b>${ov.requests}</b><span>reward requests</span></div></div>
+      <div class="fig"><b class="num">${esc(money(ov.revenue, cur))}</b><span>taken this month, after refunds</span></div><div class="fig"><b class="num">${esc(money(ov.expected, cur))}</b><span>expected from upcoming bookings</span></div><div class="fig ${ov.requests ? 'hot' : ''}"><b>${ov.requests}</b><span>reward requests</span></div></div>
     <p class="mute small">${plural(live.filter((b) => b.status === 'booked').length, 'booking')} open. Mark cuts done (this gives the points) or no-show, cancel, or block a free time for a walk-in or a break.</p>
     ${d.closed ? '<p class="tag warn">The shop is closed on this day.</p>' : ''}
     ${outside.length ? `<div class="section"><h2>Outside current hours</h2><div class="lane">${outside.map((b) => appt(b).replace(/data-r="[^"]*"/, '')).join('')}</div></div>` : ''}
     <div class="board section">${d.barbers.map((br) => `<div class="col"><div class="col-h"><span class="av">${esc(initials(br.name))}</span><h3>${esc(br.name)}</h3></div><div class="lane">${lane(br)}</div></div>`).join('') || '<p class="mute">No barbers are taking bookings. Add or edit one under Barbers.</p>'}</div>
-    ${off.length ? `<div class="section"><h2>Cancelled and no-shows</h2><div class="list cancelled-list">${off.map((b) => `<div class="item"><span class="grow"><strong>${esc(b.time)}</strong> ${esc(b.customer.name)} · ${esc(b.service)} with ${esc(b.barber)}</span>${tag(b)}</div>`).join('')}</div></div>` : ''}`);
+    ${off.length ? `<div class="section"><h2>Cancelled and no-shows</h2><div class="list cancelled-list">${off.map((b) => `<div class="item"><span class="grow"><strong>${esc(b.time)}</strong> ${esc(b.customer.name)} · ${esc(b.service)} with ${esc(b.barber)}</span>${tag(b)}${payTag(b, cur)}${payButtons(b, 'admin')}</div>`).join('')}</div></div>` : ''}`);
   for (const el of $$('[data-r]', V())) { const r = Number(el.dataset.r); if (r > 0) el.style.gridRow = `${r} / span ${el.dataset.span}`; }
   $('#dpick').addEventListener('change', (e) => { if (e.target.value) { deskDate = e.target.value; VIEWS.today().catch(handle); } });
 };
@@ -362,17 +363,19 @@ function itemDialog(k, id) {
 }
 
 // ---------- bookings ----------
-let bFrom = null, bTo = null;
+let bFrom = null, bTo = null, bookingsCur = 'Rs';
 VIEWS.bookings = async () => {
   const t = new Date().toISOString().slice(0, 10);
   bFrom ??= addDays(t, -7); bTo ??= addDays(t, 14);
-  const { bookings } = await api('GET', `/api/admin/bookings?from=${bFrom}&to=${bTo}`);
+  const [{ bookings }, { shop: bs }] = await Promise.all([api('GET', `/api/admin/bookings?from=${bFrom}&to=${bTo}`), api('GET', '/api/admin/shop')]);
+  bookingsCur = bs.currency;
   paint(`<div class="h-row"><h1>Bookings</h1></div>
     <div class="filters"><label class="field">From<input class="input" type="date" id="bf" value="${bFrom}"></label><label class="field">To<input class="input" type="date" id="bt" value="${bTo}"></label></div>
-    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>When</th><th>Customer</th><th>Service</th><th>Barber</th><th>Status</th><th></th></tr></thead><tbody>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>When</th><th>Customer</th><th>Service</th><th>Barber</th><th>Status</th><th>Payment</th><th></th></tr></thead><tbody>
     ${bookings.map((b) => `<tr><td class="num"><strong>${esc(niceDate(b.date))}</strong><br>${esc(b.time)}–${esc(b.end)}</td><td>${esc(b.customer.name)}<br><span class="small mute">${esc(b.customer.phone)}</span></td>
       <td>${esc(b.service)}<br><span class="small mute">ref ${esc(b.ref)}</span></td><td>${esc(b.barber)}</td><td><span class="tag ${b.status === 'completed' ? 'ok' : b.status === 'booked' ? 'teal' : ''}">${esc(b.status)}</span></td>
-      <td><div class="acts">${b.status === 'booked' ? `<button class="btn danger sm" data-act="bcancel" data-id="${b.id}">Cancel</button>` : ''}</div></td></tr>`).join('') || '<tr><td colspan="6" class="mute center">No bookings in this range.</td></tr>'}
+      <td class="num">${esc(money(b.price, bookingsCur))}<br>${payTag(b, bookingsCur) || '<span class="small mute">Not paid yet</span>'}</td>
+      <td><div class="acts">${b.status === 'booked' ? `<button class="btn danger sm" data-act="bcancel" data-id="${b.id}">Cancel</button>` : ''}${payButtons(b, 'admin')}</div></td></tr>`).join('') || '<tr><td colspan="7" class="mute center">No bookings in this range.</td></tr>'}
     </tbody></table></div>`);
   const ch = () => { bFrom = $('#bf').value || bFrom; bTo = $('#bt').value || bTo; VIEWS.bookings().catch(handle); };
   $('#bf').addEventListener('change', ch); $('#bt').addEventListener('change', ch);
@@ -487,6 +490,8 @@ V().addEventListener('click', async (e) => {
       case 'dprev': deskDate = addDays(deskDate, -1); await VIEWS.today(); break;
       case 'dnext': deskDate = addDays(deskDate, 1); await VIEWS.today(); break;
       case 'dtoday': deskDate = null; await VIEWS.today(); break;
+      case 'pay': case 'refund': await payDialog({ base: '/api/admin', id, kind: t.dataset.act === 'refund' ? 'refund' : 'payment', cur: deskShop?.currency || bookingsCur,
+        onDone: () => (view === 'bookings' ? VIEWS.bookings() : VIEWS.today()).catch(handle) }); break;
       case 'done': case 'noshow': {
         t.disabled = true;
         const r = await api('POST', `/api/admin/bookings/${id}/status`, { status: t.dataset.act === 'done' ? 'completed' : 'noshow' });

@@ -215,6 +215,9 @@ test('points, rewards, money and alerts stay inside their shop', async () => {
   const bid = pastBooking(B, ids.custB, ids.barberB, ids.svcB, 'SHOPB1');
   assert.equal((await ob.call('POST', `/api/bookings/${bid}/status`, { status: 'completed' })).status, 200);
   assert.equal(row('SELECT shop_id FROM points WHERE booking_id = ?', bid).shop_id, B);
+  assert.equal((await oa.call('POST', `/api/bookings/${bid}/payments`, { amount: 800, method: 'cash' })).status, 404, 'shop A cannot take shop B\'s money');
+  assert.equal((await ob.call('POST', `/api/bookings/${bid}/payments`, { amount: 800, method: 'cash' })).status, 200);
+  assert.equal(row('SELECT shop_id FROM payments WHERE booking_id = ?', bid).shop_id, B);
   const c = client(); await c.call('POST', '/api/auth/login', { email: 'cust-b@s.local', password: 'secret-pass-99' });
   const me = await c.call('GET', '/api/auth/me');
   const call = (m, u, b, h = {}) => c.call(m, u, b, { 'X-CSRF-Token': me.data.csrf, ...h });
@@ -233,7 +236,7 @@ test('points, rewards, money and alerts stay inside their shop', async () => {
   assert.equal((await ob.call('POST', `/api/owner/redemptions/${red.id}/grant`)).status, 200);
   // Shop A's money report did not move; shop B's did.
   assert.equal((await oa.call('GET', '/api/owner/report')).data.totals.revenue, before);
-  const month = addDays(today(), -1).slice(0, 7);
+  const month = today().slice(0, 7);
   assert.equal((await ob.call('GET', `/api/owner/report?month=${month}`)).data.totals.revenue, 800);
   // Shop B's owner got the booking alert; shop A's owner did not.
   assert.ok(row('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ?', ids.ownerB).n >= 1);
