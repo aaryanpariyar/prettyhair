@@ -272,3 +272,9 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 14.5px; }
 .was { text-decoration: line-through; color: var(--dim); margin-right: 4px; }
 .legend .deal-tag.static { position: static; animation: none; }
 .invite-note { padding: 10px 12px; border-radius: 12px; background: #e8b65a1a; border: 1px solid #e8b65a66; color: var(--cream); }
+
+/* ---------- shop picker (customers with several shops, and the admin panel) ---------- */
+.shop-pick select.input { width: auto; max-width: 46vw; min-height: 38px; padding: 4px 30px 4px 10px; font-size: 14px; }
+.side .shop-pick { margin: -10px 8px 14px; }
+.side .shop-pick select.input { width: 100%; max-width: none; }
+@media (max-width: 860px) { .side .shop-pick { margin: 0; flex: 0 0 auto; } .side .shop-pick select.input { width: auto; } }

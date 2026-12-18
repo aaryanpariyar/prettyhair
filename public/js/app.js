@@ -1,5 +1,5 @@
 import {
-  $, $$, esc, api, setCsrf, toast, fail, openDialog, closeDialog, confirmBox, formData, busy, boot, tilt, magnetic,
+  $, $$, esc, api, setCsrf, setShop, toast, fail, openDialog, closeDialog, confirmBox, formData, busy, boot, tilt, magnetic,
   burst, comb, reduced, hm, money, niceDate, addDays, plural, when, initials,
 } from './ui.js';
 import { shopForm, readShopForm } from './shopform.js';
@@ -52,7 +52,19 @@ function header() {
   const n = $('#notice');
   const text = pub.shop.paused ? 'Online booking is paused right now.' + (pub.shop.notice ? ' ' + pub.shop.notice : '') : pub.shop.notice;
   n.hidden = !text; n.firstElementChild.textContent = text || '';
+  if (me.role === 'customer' && pub.shopCount > 1) shopPicker();
 }
+
+// Customers with more than one shop to choose from switch here. Staff only ever see their own shop.
+async function shopPicker() {
+  if ($('#shopPick')) { $('#shopPick').value = pub.shop.slug; return; }
+  const { shops } = await api('GET', '/api/public/shops').catch(() => ({ shops: [] }));
+  if (shops.length < 2 || $('#shopPick')) return;
+  $('.top-in .brand').insertAdjacentHTML('afterend', `<label class="shop-pick"><span class="sr">Shop</span><select class="input sm" id="shopPick">${shops.map((s) => `<option value="${esc(s.slug)}" ${s.slug === pub.shop.slug ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>`);
+  $('#shopPick').addEventListener('change', (e) => location.replace(`/app?shop=${encodeURIComponent(e.target.value)}#book`));
+}
+const elsewhere = (b) => b.shopId && b.shopId !== pub.shop.id;
+const atShop = (b) => pub.shopCount > 1 && b.shop ? ` · ${esc(b.shop)}` : '';
 
 function tabs() {
   const nav = $('#tabs'), ind = nav.querySelector('.ind');
@@ -268,16 +280,17 @@ VIEWS.visits = async () => {
   paint(`
     <div class="h-row"><h1>Your visits</h1><a class="btn go" href="#book" data-magnetic>Book another</a></div>
     <div class="section"><h2>Coming up</h2><div class="list">${up.length ? up.map((b) => `
-      <div class="item"><span class="grow"><strong>${esc(dayLabel(b.date))}, ${esc(b.time)} – ${esc(b.end)}</strong><br><span class="mute">${esc(b.service)} with ${esc(b.barber)} · ${b.discount ? `<span class="was">${esc(money(b.listPrice, cur()))}</span>` : ''}${esc(money(b.price, cur()))} · ref ${esc(b.ref)}</span>${b.note ? `<br><span class="small dim">“${esc(b.note)}”</span>` : ''}</span>
+      <div class="item"><span class="grow"><strong>${esc(dayLabel(b.date))}, ${esc(b.time)} – ${esc(b.end)}</strong><br><span class="mute">${esc(b.service)} with ${esc(b.barber)}${atShop(b)} · ${b.discount ? `<span class="was">${esc(money(b.listPrice, cur()))}</span>` : ''}${esc(money(b.price, cur()))} · ref ${esc(b.ref)}</span>${b.note ? `<br><span class="small dim">“${esc(b.note)}”</span>` : ''}</span>
         <button class="btn ghost sm" data-act="ics" data-id="${b.id}">Calendar</button>
-        ${minsUntil(b.date, b.start) >= hrs * 60 ? `<button class="btn danger sm" data-act="cancel" data-id="${b.id}">Cancel</button>` : `<span class="tag">Call the shop to change</span>`}</div>`).join('')
+        ${elsewhere(b) ? `<a class="btn ghost sm" href="/app?shop=${encodeURIComponent(b.shopSlug)}#visits">Open ${esc(b.shop)}</a>`
+          : minsUntil(b.date, b.start) >= hrs * 60 ? `<button class="btn danger sm" data-act="cancel" data-id="${b.id}">Cancel</button>` : `<span class="tag">Call the shop to change</span>`}</div>`).join('')
       : empty('Nothing booked yet.', '<a class="btn go" href="#book">Book a chair</a>')}</div></div>
     ${my.waitlist.length ? `<div class="section"><h2>On the waitlist</h2><div class="list">${my.waitlist.map((w) => `
       <div class="item"><span class="grow"><strong>${esc(dayLabel(w.date))}</strong><br><span class="mute">${esc(w.service)} with ${esc(w.barber || 'any barber')}</span></span>
         ${w.notifiedAt ? `<a class="btn go sm" href="#book?${w.barberId ? `b=${w.barberId}&` : ''}s=${w.serviceId}&d=${w.date}">A time opened: book</a>` : '<span class="tag warn">Waiting</span>'}
         <button class="btn ghost sm" data-act="unwait" data-id="${w.id}">Remove</button></div>`).join('')}</div></div>` : ''}
     <div class="section"><h2>History</h2><div class="list">${old.length ? old.map((b) => `
-      <div class="item"><span class="grow"><strong>${esc(b.service)}</strong><br><span class="mute">${esc(niceDate(b.date))}, ${esc(b.time)} with ${esc(b.barber)}</span></span>
+      <div class="item"><span class="grow"><strong>${esc(b.service)}</strong><br><span class="mute">${esc(niceDate(b.date))}, ${esc(b.time)} with ${esc(b.barber)}${atShop(b)}</span></span>
         ${statusTag(b)}${b.status === 'completed' && b.points ? `<strong class="num">+${b.points}</strong>` : ''}${b.status !== 'booked' ? `<button class="btn ghost sm" data-act="again" data-id="${b.id}">Book again</button>` : ''}</div>`).join('') : empty('Your past visits will show here.')}</div></div>`);
 };
 
@@ -290,6 +303,7 @@ VIEWS.rewards = async () => {
   const visits = my.bookings.filter((b) => b.status === 'completed').length;
   paint(`
     <div class="h-row"><h1>Rewards</h1></div>
+    ${pub.shopCount > 1 ? `<p class="mute">Points at ${esc(pub.shop.name)}. Each shop keeps its own points.${my.pointsByShop.filter((x) => x.shopId !== pub.shop.id && x.balance).map((x) => ` You also have ${x.balance} at ${esc(x.shop)}.`).join('')}</p>` : ''}
     <div class="rw-grid">
       <div class="stack">
         <div class="pass tilt"><div class="row"><span class="grow nm">${esc(me.name)}</span><span class="small">${plural(visits, 'visit')}</span></div>
@@ -316,7 +330,7 @@ VIEWS.rewards = async () => {
   (function count() { n += (free - n) * (reduced ? 1 : 0.12); if (Math.abs(free - n) < 0.5) n = free; if (el.isConnected) { el.textContent = Math.round(n); if (n !== free) requestAnimationFrame(count); } })();
 };
 
-const refLink = () => `${location.origin}/register?ref=${my.referral.code}`;
+const refLink = () => `${location.origin}/register?ref=${my.referral.code}${pub.shopCount > 1 ? `&shop=${encodeURIComponent(pub.shop.slug)}` : ''}`;
 
 // ======================= profile =======================
 VIEWS.profile = async () => {
@@ -560,7 +574,11 @@ document.addEventListener('click', async (e) => {
         break;
       }
       case 'unwait': t.disabled = true; await api('DELETE', `/api/waitlist/${id}`); toast('Removed from the waitlist.'); await VIEWS.visits(); break;
-      case 'again': { const b = my.bookings.find((x) => x.id === Number(id)); sessionStorage.setItem('pick', JSON.stringify({ barber: b.barberId, svc: b.serviceId })); location.hash = 'book'; break; }
+      case 'again': {
+        const b = my.bookings.find((x) => x.id === Number(id));
+        if (elsewhere(b)) { location.href = `/app?shop=${encodeURIComponent(b.shopSlug)}#book?b=${b.barberId}&s=${b.serviceId}`; break; }
+        sessionStorage.setItem('pick', JSON.stringify({ barber: b.barberId, svc: b.serviceId })); location.hash = 'book'; break;
+      }
       case 'share': {
         const text = `I get my hair cut at ${pub.shop.name}. Sign up with my link and we both get ${my.referral.points} points after your first cut ✂️`;
         if (navigator.share) { try { await navigator.share({ title: pub.shop.name, text, url: refLink() }); } catch { /* closed */ } break; }
@@ -675,6 +693,8 @@ function bell() {
   if (!r.user) return location.replace('/login?next=' + encodeURIComponent('/app' + location.hash));
   me = r.user; setCsrf(r.csrf);
   pub = await api('GET', '/api/public/shop');
+  // Remember the shop actually shown, so a stale or closed one is not asked for again.
+  if (me.role === 'customer') setShop(pub.shop.slug);
   header(); tabs(); boot(); setupInstall(); syncPush(); bell();
   $('#logout').addEventListener('click', async () => { try { await forgetDevice(); await api('POST', '/api/auth/logout'); } finally { location.replace('/'); } });
   addEventListener('hashchange', route);

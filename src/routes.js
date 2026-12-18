@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { tx } from './db.js';
+import { tx, slugify } from './db.js';
 import { createNotifier } from './notify.js';
 import { shopNow, isDate, addDays, dow, hm, toMin } from './time.js';
 import {
@@ -27,22 +27,53 @@ export function registerRoutes(app) {
     if (!x.ok) throw new HttpError(429, `Too many attempts. Try again in ${Math.ceil(x.retryAfter / 60)} minute(s).`, { retryAfter: x.retryAfter });
   }
 
-  function shop() {
-    const s = q('SELECT * FROM shop WHERE id = 1').get();
-    return {
-      name: s.name, tagline: s.tagline, address: s.address, phone: s.phone, email: s.email,
-      open: s.open_min, close: s.close_min, closedDays: JSON.parse(s.closed_days), tz: s.tz, currency: s.currency,
-      step: s.step_min, bookingDays: s.booking_days, cancelHours: s.cancel_hours, maxUpcoming: s.max_upcoming,
-      notice: s.notice, paused: !!s.paused, remindDays: s.remind_days, refPoints: s.ref_points,
-    };
+  // ---------- shops ----------
+  const serialShop = (s) => ({
+    id: s.id, slug: s.slug, active: !!s.active,
+    name: s.name, tagline: s.tagline, address: s.address, phone: s.phone, email: s.email,
+    open: s.open_min, close: s.close_min, closedDays: JSON.parse(s.closed_days), tz: s.tz, currency: s.currency,
+    step: s.step_min, bookingDays: s.booking_days, cancelHours: s.cancel_hours, maxUpcoming: s.max_upcoming,
+    notice: s.notice, paused: !!s.paused, remindDays: s.remind_days, refPoints: s.ref_points,
+  });
+  function shopOf(id) {
+    const s = q('SELECT * FROM shops WHERE id = ?').get(id);
+    if (!s) throw notFound('Shop not found.');
+    return serialShop(s);
+  }
+  const activeShopIds = () => q('SELECT id FROM shops WHERE active = 1 ORDER BY id').all().map((x) => x.id);
+  const defaultShopId = () => q('SELECT id FROM shops WHERE active = 1 ORDER BY id LIMIT 1').get()?.id ?? 1;
+  // A shop named by slug or id, from ?shop= or the X-Shop header the pages send.
+  function namedShop(ctx) {
+    const ref = String(ctx.query.get('shop') || ctx.req.headers['x-shop'] || '').trim().slice(0, 40);
+    if (!ref) return { ref, row: null };
+    return { ref, row: /^\d+$/.test(ref) ? q('SELECT * FROM shops WHERE id = ?').get(Number(ref)) : q('SELECT * FROM shops WHERE slug = ?').get(ref) };
+  }
+  // The shop this request acts on. This is the one place that decides it:
+  // - owners and barbers are pinned to their own shop, whatever the request names;
+  // - admins pick any shop (unknown names are refused), defaulting to the first one;
+  // - visitors and customers see the named shop if it is open, else the first open shop.
+  function ctxShop(ctx) {
+    const u = ctx.user;
+    if (u && (u.role === 'owner' || u.role === 'barber')) return shopOf(u.shopId);
+    const { ref, row } = namedShop(ctx);
+    if (u?.role === 'admin') { if (ref && !row) throw notFound('Shop not found.'); return shopOf(row?.id ?? defaultShopId()); }
+    return shopOf(row?.active ? row.id : defaultShopId());
+  }
+  // A row from a shop-owned table, refused unless the signed-in owner or barber works at that shop. Admins may touch any shop.
+  // Refusals look like "not found" so nobody can probe another shop's ids.
+  function mine(ctx, row, what = 'Not found.') {
+    if (!row) throw notFound(what);
+    if (ctx.user?.role !== 'admin' && row.shop_id !== ctx.user?.shopId) throw notFound(what);
+    return row;
   }
 
-  const notifier = createNotifier({ db, config: app.config, shop });
+  const notifier = createNotifier({ db, config: app.config, shopOf, shopIds: activeShopIds });
   app.notifier = notifier;
   const fire = (fn) => { try { fn(); } catch (e) { console.error('Notify', e); } };
 
-  const balance = (uid) => q('SELECT COALESCE(SUM(delta), 0) AS n FROM points WHERE customer_id = ?').get(uid).n;
-  const reserved = (uid) => q("SELECT COALESCE(SUM(cost), 0) AS n FROM redemptions WHERE customer_id = ? AND status = 'asked'").get(uid).n;
+  // Loyalty points belong to one shop: points earned at one shop are spent there.
+  const balance = (uid, shopId) => q('SELECT COALESCE(SUM(delta), 0) AS n FROM points WHERE customer_id = ? AND shop_id = ?').get(uid, shopId).n;
+  const reserved = (uid, shopId) => q("SELECT COALESCE(SUM(cost), 0) AS n FROM redemptions WHERE customer_id = ? AND shop_id = ? AND status = 'asked'").get(uid, shopId).n;
 
   // Minutes from now until a booking's start, in shop time.
   function minutesUntil(s, date, start) {
@@ -92,12 +123,12 @@ export function registerRoutes(app) {
   // ---------- waitlist: a time opened up, so tell the people waiting for that day ----------
   const niceDay = (d) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-GB', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' });
   function waitlistCheck(barberId, date) {
-    const s = shop();
-    if (date < shopNow(s.tz).date) return;
     const barber = q('SELECT * FROM barbers WHERE id = ?').get(barberId);
     if (!barber || !barber.active || barber.removed) return;
+    const s = shopOf(barber.shop_id);
+    if (date < shopNow(s.tz).date) return;
     const rows = q(`SELECT w.*, sv.mins, sv.name AS svc FROM waitlist w JOIN services sv ON sv.id = w.service_id
-      WHERE w.date = ? AND w.notified_at IS NULL AND (w.barber_id IS NULL OR w.barber_id = ?) ORDER BY w.id`).all(date, barberId);
+      WHERE w.shop_id = ? AND w.date = ? AND w.notified_at IS NULL AND (w.barber_id IS NULL OR w.barber_id = ?) ORDER BY w.id`).all(s.id, date, barberId);
     for (const w of rows) {
       const starts = freeStarts(s, barberId, date, w.mins);
       if (!starts.length) continue;
@@ -106,23 +137,32 @@ export function registerRoutes(app) {
       notifier.notify(w.customer_id, {
         title: 'A chair just opened ✂️',
         body: `${barber.name} is free on ${niceDay(date)} at ${times} for your ${w.svc}. First to book gets it.`,
-        url: `/app#book?b=${barberId}&s=${w.service_id}&d=${date}`,
+        url: `/app${s.id === 1 ? '' : `?shop=${encodeURIComponent(s.slug)}`}#book?b=${barberId}&s=${w.service_id}&d=${date}`, shopId: s.id,
       });
     }
   }
   // Slots were given back (cancel, no-show, unblock): update live pages and ping the waitlist.
   const freed = (barberId, date) => { slotsChanged(barberId, date); fire(() => waitlistCheck(barberId, date)); };
 
+  // A service on the menu of an open shop, and of shopId when one is given.
+  function openService(id, shopId = null) {
+    const svc = q('SELECT sv.*, s.active AS shop_active FROM services sv JOIN shops s ON s.id = sv.shop_id WHERE sv.id = ? AND sv.active = 1').get(int(id, 'Service', { min: 1 }));
+    if (!svc || !svc.shop_active || (shopId != null && svc.shop_id !== shopId)) throw notFound('That service is not on the menu any more.');
+    return svc;
+  }
+
   // ---------- deals and promo codes ----------
   const DOW_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const promoUses = (id) => q("SELECT COUNT(*) AS n FROM bookings WHERE promo_id = ? AND status != 'cancelled'").get(id).n;
   const discountOf = (p, price) => Math.max(0, Math.min(price, p.kind === 'percent' ? Math.round((price * p.value) / 100) : p.value));
-  const isNewCustomer = (uid) => !q("SELECT 1 FROM bookings WHERE customer_id = ? AND status IN ('booked','completed')").get(uid);
+  // "New" means new to this shop.
+  const isNewCustomer = (uid, shopId) => !q("SELECT 1 FROM bookings WHERE customer_id = ? AND shop_id = ? AND status IN ('booked','completed')").get(uid, shopId);
 
   // Why a promo does not apply, or '' when it does. date/start may be missing while the customer is still choosing.
   function promoProblem(p, { svc, date, start, uid }) {
     if (!p.active) return 'That code is not active.';
-    const s = shop(), today = shopNow(s.tz).date;
+    if (svc && p.shop_id !== svc.shop_id) return 'That code is not valid.';
+    const s = shopOf(p.shop_id), today = shopNow(s.tz).date;
     if (p.ends && (date || today) > p.ends) return 'That code has expired.';
     if (p.starts && date && date < p.starts) return `That code starts on ${niceDay(p.starts)}.`;
     if (p.service_id && svc && p.service_id !== svc.id) return `That code is only for ${q('SELECT name FROM services WHERE id = ?').get(p.service_id)?.name || 'another service'}.`;
@@ -132,14 +172,14 @@ export function registerRoutes(app) {
     if (start != null && p.to_min != null && start >= p.to_min) return `That code works ${p.from_min != null ? `from ${hm(p.from_min)} ` : ''}until ${hm(p.to_min)}.`;
     if (p.max_uses && promoUses(p.id) >= p.max_uses) return 'That code has been fully used.';
     if (uid && p.code && q("SELECT 1 FROM bookings WHERE promo_id = ? AND customer_id = ? AND status != 'cancelled'").get(p.id, uid)) return 'You have already used that code.';
-    if (uid && p.first_visit && !isNewCustomer(uid)) return 'That one is for first visits only.';
+    if (uid && p.first_visit && !isNewCustomer(uid, p.shop_id)) return 'That one is for first visits only.';
     return '';
   }
 
   // The best price for this booking: the larger of any automatic deal and the typed code.
   function pricing(svc, date, start, uid, rawCode) {
     let best = null;
-    for (const p of q('SELECT * FROM promos WHERE active = 1 AND code IS NULL').all()) {
+    for (const p of q('SELECT * FROM promos WHERE active = 1 AND code IS NULL AND shop_id = ?').all(svc.shop_id)) {
       if (promoProblem(p, { svc, date, start, uid })) continue;
       const d = discountOf(p, svc.price);
       if (d > 0 && (!best || d > best.discount)) best = { promo: p, discount: d };
@@ -147,7 +187,7 @@ export function registerRoutes(app) {
     let codeError = '';
     const code = typeof rawCode === 'string' ? rawCode.trim().slice(0, 30) : '';
     if (code) {
-      const p = q('SELECT * FROM promos WHERE code = ?').get(code);
+      const p = q('SELECT * FROM promos WHERE code = ? AND shop_id = ?').get(code, svc.shop_id);
       codeError = !p ? 'That code is not valid.' : promoProblem(p, { svc, date, start, uid });
       if (!codeError) {
         const d = discountOf(p, svc.price);
@@ -173,17 +213,17 @@ export function registerRoutes(app) {
     q('UPDATE users SET ref_code = ? WHERE id = ?').run(code, uid);
     return code;
   }
-  // Runs inside the "visit completed" transaction. Returns who to tell afterwards.
-  function payReferral(customerId, staffId) {
-    const pts = shop().refPoints;
+  // Runs inside the "visit completed" transaction. The shop where the first visit happened pays the bonus, in its own points.
+  function payReferral(customerId, staffId, shopId) {
+    const pts = shopOf(shopId).refPoints;
     const u = q('SELECT id, name, referred_by, ref_paid FROM users WHERE id = ?').get(customerId);
     if (!pts || !u?.referred_by || u.ref_paid) return null;
     const friend = q("SELECT id, name FROM users WHERE id = ? AND role = 'customer' AND active = 1").get(u.referred_by);
     q('UPDATE users SET ref_paid = 1 WHERE id = ?').run(u.id);
     if (!friend) return null;
-    const ins = q("INSERT INTO points (customer_id, delta, kind, label, created_by) VALUES (?, ?, 'adjust', ?, ?)");
-    ins.run(u.id, pts, `Welcome bonus: invited by ${friend.name.split(' ')[0]}`, staffId);
-    ins.run(friend.id, pts, `Referral bonus: ${u.name.split(' ')[0]} had their first cut`, staffId);
+    const ins = q("INSERT INTO points (customer_id, delta, kind, label, created_by, shop_id) VALUES (?, ?, 'adjust', ?, ?, ?)");
+    ins.run(u.id, pts, `Welcome bonus: invited by ${friend.name.split(' ')[0]}`, staffId, shopId);
+    ins.run(friend.id, pts, `Referral bonus: ${u.name.split(' ')[0]} had their first cut`, staffId, shopId);
     return { friendId: friend.id, newName: u.name.split(' ')[0], pts };
   }
 
@@ -203,9 +243,10 @@ export function registerRoutes(app) {
     return out;
   }
 
-  function activeBarber(id) {
-    const b = q('SELECT * FROM barbers WHERE id = ?').get(int(id, 'Barber', { min: 1 }));
-    if (!b || !b.active) throw notFound('That barber is not taking bookings.');
+  // A barber who can be booked: active, in an open shop, and in shopId when one is given.
+  function activeBarber(id, shopId = null) {
+    const b = q('SELECT b.*, s.active AS shop_active FROM barbers b JOIN shops s ON s.id = b.shop_id WHERE b.id = ?').get(int(id, 'Barber', { min: 1 }));
+    if (!b || !b.active || !b.shop_active || (shopId != null && b.shop_id !== shopId)) throw notFound('That barber is not taking bookings.');
     return b;
   }
 
@@ -214,7 +255,8 @@ export function registerRoutes(app) {
       id: b.id, ref: b.ref, date: b.date, start: b.start_min, time: hm(b.start_min), mins: b.mins, end: hm(b.start_min + b.mins),
       service: b.service, serviceId: b.service_id, barberId: b.barber_id, barber: b.barber_name, price: b.price, points: b.points,
       listPrice: b.list_price ?? b.price, discount: b.discount || 0, promo: b.promo_label || '',
-      status: b.status, note: b.note, createdAt: b.created_at,
+      status: b.status, note: b.note, createdAt: b.created_at, shopId: b.shop_id,
+      ...(b.shop_name !== undefined ? { shop: b.shop_name, shopSlug: b.shop_slug } : {}),
       ...(b.customer_name !== undefined ? { customer: { id: b.customer_id, name: b.customer_name, phone: b.customer_phone, email: b.customer_email } } : {}),
     };
   }
@@ -228,7 +270,9 @@ export function registerRoutes(app) {
     return b;
   }
   function canStaffTouch(user, b) {
-    if (user.role === 'owner' || user.role === 'admin') return true;
+    if (user.role === 'admin') return true;
+    if (b.shop_id !== user.shopId) throw notFound('Booking not found.');
+    if (user.role === 'owner') return true;
     if (user.role === 'barber' && user.barberId === b.barber_id) return true;
     throw new HttpError(403, 'That booking belongs to another barber.');
   }
@@ -244,7 +288,7 @@ export function registerRoutes(app) {
   function publicUser(u) {
     const barber = u.role === 'barber' ? q('SELECT id FROM barbers WHERE user_id = ?').get(u.id) : null;
     return { id: u.id, role: u.role, name: u.name, email: u.email, phone: u.phone, mustChange: !!(u.must_change_password ?? u.mustChange), barberId: barber?.id ?? null,
-      reminders: !!(u.reminders ?? 1), emailNotes: !!(u.email_notes ?? 1) };
+      reminders: !!(u.reminders ?? 1), emailNotes: !!(u.email_notes ?? 1), shopId: u.shop_id ?? u.shopId ?? null };
   }
 
   async function login(ctx, scope) {
@@ -290,8 +334,9 @@ export function registerRoutes(app) {
 
   // Remove personal data but keep the booking history consistent.
   function anonymize(uid) {
-    const s = shop(), now = shopNow(s.tz);
-    const future = q("SELECT * FROM bookings WHERE customer_id = ? AND status = 'booked' AND (date > ? OR (date = ? AND start_min > ?))").all(uid, now.date, now.date, now.min);
+    // Each booking is "in the future" by its own shop's clock.
+    const future = q("SELECT * FROM bookings WHERE customer_id = ? AND status = 'booked'").all(uid)
+      .filter((b) => minutesUntil(shopOf(b.shop_id), b.date, b.start_min) > 0);
     tx(db, () => {
       for (const b of future) {
         q("UPDATE bookings SET status = 'cancelled' WHERE id = ?").run(b.id);
@@ -307,8 +352,8 @@ export function registerRoutes(app) {
     for (const b of future) freed(b.barber_id, b.date);
   }
 
-  function updateShop(ctx) {
-    const b = ctx.body, cur = shop();
+  function updateShop(ctx, shopId) {
+    const b = ctx.body, cur = shopOf(shopId);
     const open = b.open !== undefined ? toMin(b.open) : cur.open, close = b.close !== undefined ? toMin(b.close) : cur.close;
     if (Number.isNaN(open) || Number.isNaN(close)) throw bad('Opening hours must look like 09:00.');
     if (open % 30 || close % 30) throw bad('Opening hours must be on the hour or half hour.');
@@ -339,42 +384,53 @@ export function registerRoutes(app) {
       refPoints: v('refPoints', (x) => int(x, 'Referral points', { min: 0, max: 10_000 })),
       paused: b.paused !== undefined ? bool(b.paused) : cur.paused,
     };
-    q(`UPDATE shop SET name=?, tagline=?, address=?, phone=?, email=?, open_min=?, close_min=?, closed_days=?, tz=?, currency=?,
-       booking_days=?, cancel_hours=?, max_upcoming=?, notice=?, paused=?, remind_days=?, ref_points=? WHERE id = 1`)
-      .run(next.name, next.tagline, next.address, next.phone, next.email, open, close, JSON.stringify(closed), tz, next.currency,
-        next.bookingDays, next.cancelHours, next.maxUpcoming, next.notice, next.paused ? 1 : 0, next.remindDays, next.refPoints);
-    audit(ctx, 'shop.updated', JSON.stringify({ ...next, open, close, closed, tz }));
-    events.emit('shop', {});
-    return { shop: shop() };
+    const args = [next.name, next.tagline, next.address, next.phone, next.email, open, close, JSON.stringify(closed), tz, next.currency,
+      next.bookingDays, next.cancelHours, next.maxUpcoming, next.notice, next.paused ? 1 : 0, next.remindDays, next.refPoints];
+    const set = `name=?, tagline=?, address=?, phone=?, email=?, open_min=?, close_min=?, closed_days=?, tz=?, currency=?,
+       booking_days=?, cancel_hours=?, max_upcoming=?, notice=?, paused=?, remind_days=?, ref_points=?`;
+    tx(db, () => {
+      q(`UPDATE shops SET ${set} WHERE id = ?`).run(...args, cur.id);
+      // Keep the pre-shops row in step with shop 1, so rolling back to the previous release shows the same settings.
+      if (cur.id === 1) q(`UPDATE shop SET ${set} WHERE id = 1`).run(...args);
+    });
+    audit(ctx, 'shop.updated', `#${cur.id} ` + JSON.stringify({ ...next, open, close, closed, tz }));
+    events.emit('shop', { shopId: cur.id });
+    return { shop: shopOf(cur.id) };
   }
 
   // ======================= public =======================
   r.add('GET', '/api/health', () => { q('SELECT 1').get(); return { ok: true }; });
 
-  r.add('GET', '/api/public/shop', () => {
-    const s = shop();
+  r.add('GET', '/api/public/shop', (ctx) => {
+    const s = ctxShop(ctx);
     return {
       shop: { ...s, today: shopNow(s.tz) },
-      barbers: q('SELECT id, name, bio FROM barbers WHERE active = 1 ORDER BY sort, id').all(),
-      services: q('SELECT id, name, blurb, mins, price, points FROM services WHERE active = 1 ORDER BY sort, id').all(),
-      rewards: q('SELECT id, name, cost FROM rewards WHERE active = 1 ORDER BY cost').all(),
-      deals: q('SELECT * FROM promos WHERE active = 1 AND code IS NULL AND (ends IS NULL OR ends >= ?) ORDER BY id').all(shopNow(s.tz).date)
+      barbers: q('SELECT id, name, bio FROM barbers WHERE active = 1 AND shop_id = ? ORDER BY sort, id').all(s.id),
+      services: q('SELECT id, name, blurb, mins, price, points FROM services WHERE active = 1 AND shop_id = ? ORDER BY sort, id').all(s.id),
+      rewards: q('SELECT id, name, cost FROM rewards WHERE active = 1 AND shop_id = ? ORDER BY cost').all(s.id),
+      deals: q('SELECT * FROM promos WHERE active = 1 AND code IS NULL AND shop_id = ? AND (ends IS NULL OR ends >= ?) ORDER BY id').all(s.id, shopNow(s.tz).date)
         .filter((p) => !p.max_uses || promoUses(p.id) < p.max_uses).map(publicDeal),
+      shopCount: activeShopIds().length,
     };
   });
+
+  // Open shops, for the shop picker.
+  r.add('GET', '/api/public/shops', () => ({
+    shops: q('SELECT id, slug, name, tagline, address FROM shops WHERE active = 1 ORDER BY id').all(),
+  }));
 
   // Anyone holding a gift card can check what is left on it. Rate limited, and the code is long enough not to guess.
   r.add('GET', '/api/public/giftcard', (ctx) => {
     rate(ctx, 'giftcheck', 20, 15 * 60_000);
     const g = q('SELECT * FROM gift_cards WHERE code = ?').get(giftCode(ctx.query.get('code')));
     if (!g) throw notFound('No gift card with that code. Check the letters and try again.');
-    const today = shopNow(shop().tz).date;
-    return { balance: g.balance, amount: g.amount, expires: g.expires, valid: !!g.active && (!g.expires || g.expires >= today) };
+    const s = shopOf(g.shop_id), today = shopNow(s.tz).date;
+    return { balance: g.balance, amount: g.amount, expires: g.expires, valid: !!g.active && (!g.expires || g.expires >= today), shop: s.name };
   });
 
   // Day strip: how many start times still fit the chosen service, per day.
   r.add('GET', '/api/public/days', (ctx) => {
-    const s = shop(), b = activeBarber(ctx.query.get('barber'));
+    const b = activeBarber(ctx.query.get('barber')), s = shopOf(b.shop_id);
     const mins = int(ctx.query.get('mins') || s.step, 'Length', { min: s.step, max: 480 });
     const now = shopNow(s.tz), from = now.date, to = addDays(from, s.bookingDays - 1);
     const byDay = new Map();
@@ -391,7 +447,7 @@ export function registerRoutes(app) {
   });
 
   r.add('GET', '/api/public/slots', (ctx) => {
-    const s = shop(), b = activeBarber(ctx.query.get('barber')), date = ctx.query.get('date');
+    const b = activeBarber(ctx.query.get('barber')), s = shopOf(b.shop_id), date = ctx.query.get('date');
     if (!isDate(date)) throw bad('Pick a valid day.');
     return { date, closed: s.closedDays.includes(dow(date)), step: s.step, slots: grid(s, b.id, date, false) };
   });
@@ -405,7 +461,9 @@ export function registerRoutes(app) {
     const hash = await hashPassword(pw);
     const ref = typeof b.ref === 'string' && /^[A-Za-z0-9]{4,12}$/.test(b.ref.trim()) ? b.ref.trim().toUpperCase() : '';
     const friend = ref ? q("SELECT id FROM users WHERE ref_code = ? AND role = 'customer' AND active = 1").get(ref) : null;
-    const id = Number(q("INSERT INTO users (role, name, email, phone, password_hash, referred_by) VALUES ('customer', ?, ?, ?, ?, ?)").run(name, e, ph, hash, friend?.id ?? null).lastInsertRowid);
+    // The shop whose page they signed up on becomes their home shop, so its owner sees them before their first booking.
+    const home = ctxShop(ctx).id;
+    const id = Number(q("INSERT INTO users (role, name, email, phone, password_hash, referred_by, shop_id) VALUES ('customer', ?, ?, ?, ?, ?, ?)").run(name, e, ph, hash, friend?.id ?? null, home).lastInsertRowid);
     refCode(id);
     const u = q('SELECT * FROM users WHERE id = ?').get(id);
     sessions.create(ctx.res, u, 'app', ctx.req, ctx.ip);
@@ -452,7 +510,7 @@ export function registerRoutes(app) {
   r.add('POST', '/api/push/test', { auth: 'app' }, async (ctx) => {
     rate(ctx, 'pushtest', 10, 60 * 60_000);
     const devices = q('SELECT COUNT(*) AS n FROM push_subs WHERE user_id = ?').get(ctx.user.id).n;
-    await notifier.notify(ctx.user.id, { title: 'Notifications are on ✂️', body: `This is how ${shop().name} will reach you.`, url: '/app#profile', email: false });
+    await notifier.notify(ctx.user.id, { title: 'Notifications are on ✂️', body: `This is how ${ctxShop(ctx).name} will reach you.`, url: '/app#profile', email: false });
     return { devices };
   });
 
@@ -486,29 +544,33 @@ export function registerRoutes(app) {
   // ======================= customers =======================
   const CUSTOMER = { auth: 'app', roles: ['customer'] };
 
+  // Visits from every shop; points, rewards and the referral bonus for the shop being looked at.
   r.add('GET', '/api/my/summary', CUSTOMER, (ctx) => {
-    const uid = ctx.user.id;
+    const uid = ctx.user.id, s = ctxShop(ctx);
     return {
-      bookings: q(BOOKING_SELECT + ' WHERE b.customer_id = ? ORDER BY b.date DESC, b.start_min DESC LIMIT 200').all(uid).map(serialBooking),
-      points: { balance: balance(uid), reserved: reserved(uid) },
-      ledger: q('SELECT delta, kind, label, created_at AS at FROM points WHERE customer_id = ? ORDER BY id DESC LIMIT 100').all(uid),
-      redemptions: q("SELECT id, code, reward, cost, status, created_at AS at FROM redemptions WHERE customer_id = ? ORDER BY id DESC LIMIT 50").all(uid),
+      bookings: q(`SELECT b.*, br.name AS barber_name, sh.name AS shop_name, sh.slug AS shop_slug FROM bookings b
+ JOIN barbers br ON br.id = b.barber_id JOIN shops sh ON sh.id = b.shop_id
+        WHERE b.customer_id = ? ORDER BY b.date DESC, b.start_min DESC LIMIT 200`).all(uid).map(serialBooking),
+      points: { balance: balance(uid, s.id), reserved: reserved(uid, s.id) },
+      pointsByShop: q(`SELECT sh.id AS shopId, sh.name AS shop, SUM(p.delta) AS balance FROM points p JOIN shops sh ON sh.id = p.shop_id
+        WHERE p.customer_id = ? GROUP BY p.shop_id ORDER BY sh.id`).all(uid),
+      ledger: q('SELECT delta, kind, label, created_at AS at FROM points WHERE customer_id = ? AND shop_id = ? ORDER BY id DESC LIMIT 100').all(uid, s.id),
+      redemptions: q("SELECT id, code, reward, cost, status, created_at AS at FROM redemptions WHERE customer_id = ? AND shop_id = ? ORDER BY id DESC LIMIT 50").all(uid, s.id),
       referral: {
-        code: refCode(uid), points: shop().refPoints,
+        code: refCode(uid), points: s.refPoints,
         joined: q('SELECT COUNT(*) AS n FROM users WHERE referred_by = ?').get(uid).n,
         rewarded: q('SELECT COUNT(*) AS n FROM users WHERE referred_by = ? AND ref_paid = 1').get(uid).n,
       },
       waitlist: q(`SELECT w.id, w.date, w.barber_id AS barberId, w.service_id AS serviceId, w.notified_at AS notifiedAt, br.name AS barber, sv.name AS service
         FROM waitlist w LEFT JOIN barbers br ON br.id = w.barber_id JOIN services sv ON sv.id = w.service_id
-        WHERE w.customer_id = ? AND w.date >= ? ORDER BY w.date, w.id`).all(uid, shopNow(shop().tz).date),
+        WHERE w.customer_id = ? AND w.date >= ? ORDER BY w.date, w.id`).all(uid, addDays(shopNow(s.tz).date, -1)),
     };
   });
 
   // Price check while booking: automatic deals plus an optional code. Nothing is reserved.
   r.add('GET', '/api/promos/quote', CUSTOMER, (ctx) => {
     rate(ctx, 'quote', 300, 15 * 60_000);
-    const svc = q('SELECT * FROM services WHERE id = ? AND active = 1').get(int(ctx.query.get('service'), 'Service', { min: 1 }));
-    if (!svc) throw notFound('That service is not on the menu any more.');
+    const svc = openService(ctx.query.get('service'));
     const date = ctx.query.get('date'), startRaw = ctx.query.get('start');
     if (date && !isDate(date)) throw bad('Pick a valid day.');
     const start = startRaw ? int(startRaw, 'Start time', { min: 0, max: 1439 }) : null;
@@ -518,17 +580,17 @@ export function registerRoutes(app) {
 
   r.add('POST', '/api/waitlist', CUSTOMER, (ctx) => {
     rate(ctx, 'waitlist', 30, 60 * 60_000);
-    const s = shop(), now = shopNow(s.tz), date = ctx.body.date;
+    // The service decides the shop; a chosen barber must work there.
+    const svc = openService(ctx.body.serviceId);
+    const s = shopOf(svc.shop_id), now = shopNow(s.tz), date = ctx.body.date;
     if (!isDate(date) || date < now.date || date > addDays(now.date, s.bookingDays - 1)) throw bad('Pick a day you can book.');
     if (s.closedDays.includes(dow(date))) throw conflict('The shop is closed that day.');
-    const barberId = ctx.body.barberId ? activeBarber(ctx.body.barberId).id : null;
-    const svc = q('SELECT * FROM services WHERE id = ? AND active = 1').get(int(ctx.body.serviceId, 'Service', { min: 1 }));
-    if (!svc) throw notFound('That service is not on the menu any more.');
-    const mine = q('SELECT * FROM waitlist WHERE customer_id = ? AND date >= ?').all(ctx.user.id, now.date);
-    const same = mine.find((w) => w.date === date && w.service_id === svc.id && (w.barber_id ?? null) === barberId);
+    const barberId = ctx.body.barberId ? activeBarber(ctx.body.barberId, s.id).id : null;
+    const waiting = q('SELECT * FROM waitlist WHERE customer_id = ? AND date >= ?').all(ctx.user.id, now.date);
+    const same = waiting.find((w) => w.date === date && w.service_id === svc.id && (w.barber_id ?? null) === barberId);
     if (same) { q('UPDATE waitlist SET notified_at = NULL WHERE id = ?').run(same.id); return { id: same.id }; }
-    if (mine.length >= 3) throw conflict('You are already waiting on 3 days. Remove one first.');
-    const id = Number(q('INSERT INTO waitlist (customer_id, barber_id, service_id, date) VALUES (?, ?, ?, ?)').run(ctx.user.id, barberId, svc.id, date).lastInsertRowid);
+    if (waiting.length >= 3) throw conflict('You are already waiting on 3 days. Remove one first.');
+    const id = Number(q('INSERT INTO waitlist (customer_id, barber_id, service_id, date, shop_id) VALUES (?, ?, ?, ?, ?)').run(ctx.user.id, barberId, svc.id, date, s.id).lastInsertRowid);
     audit(ctx, 'waitlist.joined', `${date} barber ${barberId ?? 'any'} service ${svc.id}`);
     return { id };
   });
@@ -541,27 +603,27 @@ export function registerRoutes(app) {
 
   r.add('POST', '/api/bookings', CUSTOMER, (ctx) => {
     rate(ctx, 'book', 20, 60 * 60_000);
-    const s = shop();
-    if (s.paused) throw conflict('Online booking is paused right now. Please call the shop.');
+    // The barber decides the shop. The service must be on that same shop's menu.
     const barber = activeBarber(ctx.body.barberId);
-    const svc = q('SELECT * FROM services WHERE id = ? AND active = 1').get(int(ctx.body.serviceId, 'Service', { min: 1 }));
-    if (!svc) throw notFound('That service is not on the menu any more.');
+    const s = shopOf(barber.shop_id);
+    if (s.paused) throw conflict('Online booking is paused right now. Please call the shop.');
+    const svc = openService(ctx.body.serviceId, s.id);
     const date = ctx.body.date;
     const start = checkTime(s, date, ctx.body.start, svc.mins);
     const note = str(ctx.body.note, 'Note', { max: 200, required: false });
     const now = shopNow(s.tz);
-    const upcoming = q("SELECT COUNT(*) AS n FROM bookings WHERE customer_id = ? AND status = 'booked' AND (date > ? OR (date = ? AND start_min > ?))")
-      .get(ctx.user.id, now.date, now.date, now.min).n;
+    const upcoming = q("SELECT COUNT(*) AS n FROM bookings WHERE customer_id = ? AND shop_id = ? AND status = 'booked' AND (date > ? OR (date = ? AND start_min > ?))")
+      .get(ctx.user.id, s.id, now.date, now.date, now.min).n;
     if (upcoming >= s.maxUpcoming) throw conflict(`You already have ${upcoming} upcoming bookings. Cancel one to book another.`);
     const id = tx(db, () => {
       const pr = pricing(svc, date, start, ctx.user.id, ctx.body.promoCode);
       if (pr.codeError && !pr.codeError.startsWith('A better deal')) throw bad(pr.codeError);
       let ref;
       do { ref = shortCode(6); } while (q('SELECT 1 FROM bookings WHERE ref = ?').get(ref));
-      const bid = Number(q(`INSERT INTO bookings (ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points, note, list_price, discount, promo_id, promo_label)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(ref, ctx.user.id, barber.id, svc.id, svc.name, date, start, svc.mins, pr.price, svc.points, note, pr.list, pr.discount, pr.promoId, pr.label).lastInsertRowid);
+      const bid = Number(q(`INSERT INTO bookings (ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points, note, list_price, discount, promo_id, promo_label, shop_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(ref, ctx.user.id, barber.id, svc.id, svc.name, date, start, svc.mins, pr.price, svc.points, note, pr.list, pr.discount, pr.promoId, pr.label, s.id).lastInsertRowid);
       claimSlots(barber.id, date, stepsOf(s, start, svc.mins), { booking: bid });
-      q('DELETE FROM waitlist WHERE customer_id = ? AND date = ?').run(ctx.user.id, date);
+      q('DELETE FROM waitlist WHERE customer_id = ? AND date = ? AND shop_id = ?').run(ctx.user.id, date, s.id);
       return bid;
     });
     slotsChanged(barber.id, date);
@@ -571,7 +633,7 @@ export function registerRoutes(app) {
   });
 
   r.add('POST', '/api/bookings/:id/cancel', { auth: 'app' }, (ctx) => {
-    const b = getBooking(ctx.params.id), s = shop();
+    const b = getBooking(ctx.params.id), s = shopOf(b.shop_id);
     if (ctx.user.role === 'customer') {
       if (b.customer_id !== ctx.user.id) throw notFound('Booking not found.');
       if (minutesUntil(s, b.date, b.start_min) < s.cancelHours * 60) throw conflict(`Bookings can be cancelled online up to ${s.cancelHours} hour(s) before. Please call the shop.`);
@@ -587,11 +649,12 @@ export function registerRoutes(app) {
     rate(ctx, 'redeem', 20, 60 * 60_000);
     const rw = q('SELECT * FROM rewards WHERE id = ? AND active = 1').get(int(ctx.body.rewardId, 'Reward', { min: 1 }));
     if (!rw) throw notFound('That reward is not available.');
+    // Paid for with points from the reward's own shop.
     const out = tx(db, () => {
-      if (balance(ctx.user.id) - reserved(ctx.user.id) < rw.cost) throw conflict('You do not have enough points for that yet.');
+      if (balance(ctx.user.id, rw.shop_id) - reserved(ctx.user.id, rw.shop_id) < rw.cost) throw conflict('You do not have enough points for that yet.');
       let code;
       do { code = shortCode(5); } while (q('SELECT 1 FROM redemptions WHERE code = ?').get(code));
-      q('INSERT INTO redemptions (code, customer_id, reward_id, reward, cost) VALUES (?, ?, ?, ?, ?)').run(code, ctx.user.id, rw.id, rw.name, rw.cost);
+      q('INSERT INTO redemptions (code, customer_id, reward_id, reward, cost, shop_id) VALUES (?, ?, ?, ?, ?, ?)').run(code, ctx.user.id, rw.id, rw.name, rw.cost, rw.shop_id);
       return code;
     });
     audit(ctx, 'reward.requested', `${rw.name} ${out}`);
@@ -623,18 +686,18 @@ export function registerRoutes(app) {
   const shared = (method, appPath, guard, adminPath, handler) => { r.add(method, appPath, guard, handler); r.add(method, adminPath, ADMIN, handler); };
 
   shared('GET', '/api/staff/day', STAFF_AUTH, '/api/admin/day', (ctx) => {
-    const s = shop(), date = ctx.query.get('date') || shopNow(s.tz).date;
+    const s = ctxShop(ctx), date = ctx.query.get('date') || shopNow(s.tz).date;
     if (!isDate(date)) throw bad('Pick a valid day.');
     const own = ctx.user.role === 'barber';
     if (own && !ctx.user.barberId) throw new HttpError(403, 'Your login is not linked to a barber yet. Ask the owner.');
-    const barbers = own ? q('SELECT id, name, bio, active FROM barbers WHERE id = ?').all(ctx.user.barberId)
-      : q('SELECT id, name, bio, active FROM barbers WHERE active = 1 ORDER BY sort, id').all();
+    const barbers = own ? q('SELECT id, name, bio, active FROM barbers WHERE id = ? AND shop_id = ?').all(ctx.user.barberId, s.id)
+      : q('SELECT id, name, bio, active FROM barbers WHERE active = 1 AND shop_id = ? ORDER BY sort, id').all(s.id);
     const ids = barbers.map((b) => b.id);
-    const bookings = q(BOOKING_STAFF_SELECT + ' WHERE b.date = ? ORDER BY b.start_min').all(date).filter((b) => ids.includes(b.barber_id)).map(serialBooking);
-    const blocks = q('SELECT * FROM blocks WHERE date = ?').all(date).filter((b) => ids.includes(b.barber_id))
+    const bookings = q(BOOKING_STAFF_SELECT + ' WHERE b.shop_id = ? AND b.date = ? ORDER BY b.start_min').all(s.id, date).filter((b) => ids.includes(b.barber_id)).map(serialBooking);
+    const blocks = q('SELECT * FROM blocks WHERE shop_id = ? AND date = ?').all(s.id, date).filter((b) => ids.includes(b.barber_id))
       .map((b) => ({ id: b.id, barberId: b.barber_id, start: b.start_min, time: hm(b.start_min), mins: b.mins, reason: b.reason }));
-    const waiting = q(`SELECT COUNT(*) AS n FROM waitlist WHERE date = ? AND notified_at IS NULL AND (barber_id IS NULL${own ? ' OR barber_id = ?' : ' OR 1'})`)
-      .get(...(own ? [date, ctx.user.barberId] : [date])).n;
+    const waiting = q(`SELECT COUNT(*) AS n FROM waitlist WHERE shop_id = ? AND date = ? AND notified_at IS NULL AND (barber_id IS NULL${own ? ' OR barber_id = ?' : ' OR 1'})`)
+      .get(...(own ? [s.id, date, ctx.user.barberId] : [s.id, date])).n;
     return {
       date, today: shopNow(s.tz), closed: s.closedDays.includes(dow(date)),
       barbers: barbers.map((b) => ({ ...b, slots: grid(s, b.id, date, true) })), bookings, blocks, waiting,
@@ -642,8 +705,9 @@ export function registerRoutes(app) {
   });
 
   shared('POST', '/api/bookings/:id/status', STAFF_AUTH, '/api/admin/bookings/:id/status', (ctx) => {
-    const b = getBooking(ctx.params.id), s = shop();
+    const b = getBooking(ctx.params.id);
     canStaffTouch(ctx.user, b);
+    const s = shopOf(b.shop_id);
     const status = ctx.body.status;
     if (!['completed', 'noshow'].includes(status)) throw bad('Unknown status.');
     if (b.status !== 'booked') throw conflict('This booking has already been closed.');
@@ -651,32 +715,32 @@ export function registerRoutes(app) {
     const referral = tx(db, () => {
       q("UPDATE bookings SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? AND status = 'booked'").run(status, b.id);
       if (status === 'completed' && b.points > 0) {
-        q("INSERT INTO points (customer_id, delta, kind, label, booking_id, created_by) VALUES (?, ?, 'visit', ?, ?, ?)")
-          .run(b.customer_id, b.points, b.service, b.id, ctx.user.id);
+        q("INSERT INTO points (customer_id, delta, kind, label, booking_id, created_by, shop_id) VALUES (?, ?, 'visit', ?, ?, ?, ?)")
+          .run(b.customer_id, b.points, b.service, b.id, ctx.user.id, b.shop_id);
       }
       if (status === 'noshow') q('DELETE FROM slots WHERE booking_id = ?').run(b.id);
-      return status === 'completed' ? payReferral(b.customer_id, ctx.user.id) : null;
+      return status === 'completed' ? payReferral(b.customer_id, ctx.user.id, b.shop_id) : null;
     });
     if (status === 'noshow') freed(b.barber_id, b.date);
     if (referral) {
       audit(ctx, 'referral.paid', `customer ${b.customer_id} friend ${referral.friendId} ${referral.pts}`);
-      fire(() => notifier.notify(referral.friendId, { title: `+${referral.pts} points: thanks for the invite! 🎉`, body: `${referral.newName} just had their first cut. Your bonus points are on your card.`, url: '/app#rewards' }));
+      fire(() => notifier.notify(referral.friendId, { title: `+${referral.pts} points: thanks for the invite! 🎉`, body: `${referral.newName} just had their first cut. Your bonus points are on your card.`, url: '/app#rewards', shopId: b.shop_id }));
     }
     audit(ctx, `booking.${status}`, `#${b.id}`);
     return { ok: true, points: status === 'completed' ? b.points + (referral?.pts || 0) : 0, referral: referral?.pts || 0 };
   });
 
   shared('POST', '/api/blocks', STAFF_AUTH, '/api/admin/blocks', (ctx) => {
-    const s = shop();
+    const s = ctxShop(ctx);
     const barberId = int(ctx.body.barberId, 'Barber', { min: 1 });
     if (ctx.user.role === 'barber' && barberId !== ctx.user.barberId) throw new HttpError(403, 'You can only block your own times.');
-    activeBarber(barberId);
+    activeBarber(barberId, s.id);
     const mins = int(ctx.body.mins ?? s.step, 'Length', { min: s.step, max: 720 });
     const date = ctx.body.date;
     const start = checkTime(s, date, ctx.body.start, mins);
     const reason = str(ctx.body.reason, 'Reason', { max: 80, required: false });
     const id = tx(db, () => {
-      const bid = Number(q('INSERT INTO blocks (barber_id, date, start_min, mins, reason, created_by) VALUES (?, ?, ?, ?, ?, ?)').run(barberId, date, start, mins, reason, ctx.user.id).lastInsertRowid);
+      const bid = Number(q('INSERT INTO blocks (barber_id, date, start_min, mins, reason, created_by, shop_id) VALUES (?, ?, ?, ?, ?, ?, ?)').run(barberId, date, start, mins, reason, ctx.user.id, s.id).lastInsertRowid);
       claimSlots(barberId, date, stepsOf(s, start, mins), { block: bid });
       return bid;
     });
@@ -686,9 +750,9 @@ export function registerRoutes(app) {
   });
 
   shared('DELETE', '/api/blocks/:id', STAFF_AUTH, '/api/admin/blocks/:id', (ctx) => {
-    const b = q('SELECT * FROM blocks WHERE id = ?').get(int(ctx.params.id, 'Block', { min: 1 }));
-    if (!b) throw notFound();
-    if (ctx.user.role === 'barber' && b.barber_id !== ctx.user.barberId) throw new HttpError(403, 'You can only free your own times.');
+    const b = mine(ctx, q('SELECT * FROM blocks WHERE id = ?').get(int(ctx.params.id, 'Block', { min: 1 })));
+    if (ctx.user.role === 'barber'
+ && b.barber_id !== ctx.user.barberId) throw new HttpError(403, 'You can only free your own times.');
     tx(db, () => { q('DELETE FROM slots WHERE block_id = ?').run(b.id); q('DELETE FROM blocks WHERE id = ?').run(b.id); });
     freed(b.barber_id, b.date);
     audit(ctx, 'block.removed', `#${b.id}`);
@@ -696,81 +760,81 @@ export function registerRoutes(app) {
   });
 
   // ======================= owner =======================
-  shared('GET', '/api/owner/overview', OWNER, '/api/admin/today', () => {
-    const s = shop(), now = shopNow(s.tz), month = now.date.slice(0, 7);
+  shared('GET', '/api/owner/overview', OWNER, '/api/admin/today', (ctx) => {
+    const s = ctxShop(ctx), now = shopNow(s.tz), month = now.date.slice(0, 7);
     const one = (sql, ...a) => q(sql).get(...a).n;
     return {
-      today: one("SELECT COUNT(*) AS n FROM bookings WHERE status = 'booked' AND date = ? AND start_min > ?", now.date, now.min),
-      upcoming: one("SELECT COUNT(*) AS n FROM bookings WHERE status = 'booked' AND (date > ? OR (date = ? AND start_min > ?))", now.date, now.date, now.min),
-      customers: one("SELECT COUNT(*) AS n FROM users WHERE role = 'customer' AND active = 1"),
-      points: one('SELECT COALESCE(SUM(delta), 0) AS n FROM points'),
-      revenue: one("SELECT COALESCE(SUM(price), 0) AS n FROM bookings WHERE status = 'completed' AND substr(date, 1, 7) = ?", month),
-      awaiting: one("SELECT COUNT(*) AS n FROM bookings WHERE status = 'booked' AND (date < ? OR (date = ? AND start_min + mins <= ?))", now.date, now.date, now.min),
-      requests: one("SELECT COUNT(*) AS n FROM redemptions WHERE status = 'asked'"),
+      today: one("SELECT COUNT(*) AS n FROM bookings WHERE shop_id = ? AND status = 'booked' AND date = ? AND start_min > ?", s.id, now.date, now.min),
+      upcoming: one("SELECT COUNT(*) AS n FROM bookings WHERE shop_id = ? AND status = 'booked' AND (date > ? OR (date = ? AND start_min > ?))", s.id, now.date, now.date, now.min),
+      customers: one(`SELECT COUNT(*) AS n FROM users u WHERE u.role = 'customer' AND u.active = 1 AND ${KNOWS}`, s.id, s.id, s.id),
+      points: one('SELECT COALESCE(SUM(delta), 0) AS n FROM points WHERE shop_id = ?', s.id),
+      revenue: one("SELECT COALESCE(SUM(price), 0) AS n FROM bookings WHERE shop_id = ? AND status = 'completed' AND substr(date, 1, 7) = ?", s.id, month),
+      awaiting: one("SELECT COUNT(*) AS n FROM bookings WHERE shop_id = ? AND status = 'booked' AND (date < ? OR (date = ? AND start_min + mins <= ?))", s.id, now.date, now.date, now.min),
+      requests: one("SELECT COUNT(*) AS n FROM redemptions WHERE shop_id = ? AND status = 'asked'", s.id),
     };
   });
 
-  shared('GET', '/api/owner/catalog', OWNER, '/api/admin/catalog', () => ({
-    shop: shop(),
-    barbers: q(`SELECT b.*, u.email AS login FROM barbers b LEFT JOIN users u ON u.id = b.user_id WHERE b.removed = 0 ORDER BY b.active DESC, b.sort, b.id`).all(),
-    services: q('SELECT * FROM services ORDER BY active DESC, sort, id').all(),
-    rewards: q('SELECT * FROM rewards ORDER BY active DESC, cost').all(),
-  }));
+  shared('GET', '/api/owner/catalog', OWNER, '/api/admin/catalog', (ctx) => {
+    const s = ctxShop(ctx);
+    return {
+      shop: s,
+      barbers: q(`SELECT b.*, u.email AS login FROM barbers b LEFT JOIN users u ON u.id = b.user_id WHERE b.shop_id = ? AND b.removed = 0 ORDER BY b.active DESC, b.sort, b.id`).all(s.id),
+      services: q('SELECT * FROM services WHERE shop_id = ? ORDER BY active DESC, sort, id').all(s.id),
+      rewards: q('SELECT * FROM rewards WHERE shop_id = ? ORDER BY active DESC, cost').all(s.id),
+    };
+  });
 
-  r.add('PUT', '/api/owner/shop', OWNER, updateShop);
+  r.add('PUT', '/api/owner/shop', OWNER, (ctx) => updateShop(ctx, ctx.user.shopId));
 
-  async function makeLogin(ctx, role, name, rawEmail, rawPw, ph = '') {
+  async function makeLogin(ctx, role, name, rawEmail, rawPw, ph = '', shopId = 1) {
     const e = email(rawEmail), pw = password(rawPw);
     if (q('SELECT 1 FROM users WHERE email = ?').get(e)) throw conflict('That email already has an account.');
-    const id = Number(q('INSERT INTO users (role, name, email, phone, password_hash, must_change_password) VALUES (?, ?, ?, ?, ?, 1)')
-      .run(role, name, e, ph, await hashPassword(pw)).lastInsertRowid);
-    audit(ctx, 'user.created', `${role} ${e}`);
+    const id = Number(q('INSERT INTO users (role, name, email, phone, password_hash, must_change_password, shop_id) VALUES (?, ?, ?, ?, ?, 1, ?)')
+      .run(role, name, e, ph, await hashPassword(pw), shopId).lastInsertRowid);
+    audit(ctx, 'user.created', `${role} ${e} shop ${shopId}`);
     return id;
   }
 
   // ---------- barber profiles: shared by the owner's Shop tab and the admin panel ----------
-  const upcomingFor = (barberId) => {
-    const now = shopNow(shop().tz);
-    return q("SELECT * FROM bookings WHERE barber_id = ? AND status = 'booked' AND (date > ? OR (date = ? AND start_min > ?)) ORDER BY date, start_min").all(barberId, now.date, now.date, now.min);
+  const upcomingFor = (b) => {
+    const now = shopNow(shopOf(b.shop_id).tz);
+    return q("SELECT * FROM bookings WHERE barber_id = ? AND status = 'booked' AND (date > ? OR (date = ? AND start_min > ?)) ORDER BY date, start_min").all(b.id, now.date, now.date, now.min);
   };
-  const barberRow = (id) => {
-    const b = q('SELECT * FROM barbers WHERE id = ?').get(int(id, 'Barber', { min: 1 }));
-    if (!b) throw notFound('Barber not found.');
-    return b;
-  };
+  const barberRow = (ctx, id) => mine(ctx, q('SELECT * FROM barbers WHERE id = ?').get(int(id, 'Barber', { min: 1 })), 'Barber not found.');
 
   async function createBarber(ctx) {
+    const s = ctxShop(ctx);
     const name = str(ctx.body.name, 'Name', { max: 40 }), bio = str(ctx.body.bio, 'Bio', { max: 160, required: false });
     const active = ctx.body.active !== undefined ? (bool(ctx.body.active) ? 1 : 0) : 1;
-    const uid = ctx.body.email ? await makeLogin(ctx, 'barber', name, ctx.body.email, ctx.body.password) : null;
-    const sort = q('SELECT COALESCE(MAX(sort), 0) + 1 AS n FROM barbers').get().n;
-    const id = Number(q('INSERT INTO barbers (user_id, name, bio, active, sort) VALUES (?, ?, ?, ?, ?)').run(uid, name, bio, active, sort).lastInsertRowid);
-    audit(ctx, 'barber.created', `#${id} ${name}${uid ? ' with login' : ''}`);
-    events.emit('shop', {});
+    const uid = ctx.body.email ? await makeLogin(ctx, 'barber', name, ctx.body.email, ctx.body.password, '', s.id) : null;
+    const sort = q('SELECT COALESCE(MAX(sort), 0) + 1 AS n FROM barbers WHERE shop_id = ?').get(s.id).n;
+    const id = Number(q('INSERT INTO barbers (user_id, name, bio, active, sort, shop_id) VALUES (?, ?, ?, ?, ?, ?)').run(uid, name, bio, active, sort, s.id).lastInsertRowid);
+    audit(ctx, 'barber.created', `#${id} ${name}${uid ? ' with login' : ''} shop ${s.id}`);
+    events.emit('shop', { shopId: s.id });
     return { id };
   }
 
   async function updateBarber(ctx) {
-    const b = barberRow(ctx.params.id);
+    const b = barberRow(ctx, ctx.params.id);
     if (b.removed) throw conflict('This barber was removed. Restore them first.');
     const name = ctx.body.name !== undefined ? str(ctx.body.name, 'Name', { max: 40 }) : b.name;
     const bio = ctx.body.bio !== undefined ? str(ctx.body.bio, 'Bio', { max: 160, required: false }) : b.bio;
     const active = ctx.body.active !== undefined ? (bool(ctx.body.active) ? 1 : 0) : b.active;
     const sort = ctx.body.sort !== undefined && ctx.body.sort !== '' ? int(ctx.body.sort, 'Order', { min: 0, max: 999 }) : b.sort;
     let uid = b.user_id;
-    if (ctx.body.email && !uid) uid = await makeLogin(ctx, 'barber', name, ctx.body.email, ctx.body.password);
+    if (ctx.body.email && !uid) uid = await makeLogin(ctx, 'barber', name, ctx.body.email, ctx.body.password, '', b.shop_id);
     q('UPDATE barbers SET name = ?, bio = ?, active = ?, sort = ?, user_id = ? WHERE id = ?').run(name, bio, active, sort, uid, b.id);
     if (uid) q('UPDATE users SET name = ? WHERE id = ?').run(name, uid);
     audit(ctx, 'barber.updated', `#${b.id} ${name} active=${active}`);
-    events.emit('shop', {});
-    return { ok: true, upcoming: upcomingFor(b.id).length };
+    events.emit('shop', { shopId: b.shop_id });
+    return { ok: true, upcoming: upcomingFor(b).length };
   }
 
   // Removing keeps history: a barber with past bookings is archived, one with none is deleted outright.
   function removeBarber(ctx) {
-    const b = barberRow(ctx.params.id);
+    const b = barberRow(ctx, ctx.params.id);
     if (b.removed) return { ok: true };
-    const upcoming = upcomingFor(b.id);
+    const upcoming = upcomingFor(b);
     if (upcoming.length && !bool(ctx.body.cancelUpcoming)) throw conflict(`${b.name} has ${upcoming.length} upcoming booking(s). Cancel them first, or confirm that they should be cancelled.`);
     const disableLogin = ctx.body.disableLogin === undefined ? true : bool(ctx.body.disableLogin);
     const history = q('SELECT COUNT(*) AS n FROM bookings WHERE barber_id = ?').get(b.id).n;
@@ -785,15 +849,15 @@ export function registerRoutes(app) {
     });
     for (const x of upcoming) { slotsChanged(b.id, x.date); fire(() => notifier.bookingEvent('cancelled', x, { by: ctx.user.id })); }
     audit(ctx, 'barber.removed', `#${b.id} ${b.name} cancelled=${upcoming.length}${deleted ? ' deleted' : ' archived'}${b.user_id && disableLogin ? ' login disabled' : ''}`);
-    events.emit('shop', {});
+    events.emit('shop', { shopId: b.shop_id });
     return { ok: true, cancelled: upcoming.length, deleted };
   }
 
   function restoreBarber(ctx) {
-    const b = barberRow(ctx.params.id);
+    const b = barberRow(ctx, ctx.params.id);
     q('UPDATE barbers SET removed = 0, active = 0 WHERE id = ?').run(b.id);
     audit(ctx, 'barber.restored', `#${b.id} ${b.name}`);
-    events.emit('shop', {});
+    events.emit('shop', { shopId: b.shop_id });
     return { ok: true };
   }
 
@@ -809,35 +873,35 @@ export function registerRoutes(app) {
     active: body.active !== undefined ? (bool(body.active) ? 1 : 0) : cur.active ?? 1,
   });
   shared('POST', '/api/owner/services', OWNER, '/api/admin/services', (ctx) => {
+    const s = ctxShop(ctx);
     const f = svcFields(ctx.body);
     if (f.mins % 30) throw bad('Minutes must be a multiple of 30.');
     if ([f.mins, f.price, f.points].some((x) => x === undefined)) throw bad('Fill in minutes, price and points.');
-    const sort = q('SELECT COALESCE(MAX(sort), 0) + 1 AS n FROM services').get().n;
-    const id = Number(q('INSERT INTO services (name, blurb, mins, price, points, active, sort) VALUES (?, ?, ?, ?, ?, ?, ?)').run(f.name, f.blurb, f.mins, f.price, f.points, f.active, sort).lastInsertRowid);
-    audit(ctx, 'service.created', `#${id} ${f.name}`);
-    events.emit('shop', {});
+    const sort = q('SELECT COALESCE(MAX(sort), 0) + 1 AS n FROM services WHERE shop_id = ?').get(s.id).n;
+    const id = Number(q('INSERT INTO services (name, blurb, mins, price, points, active, sort, shop_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(f.name, f.blurb, f.mins, f.price, f.points, f.active, sort, s.id).lastInsertRowid);
+    audit(ctx, 'service.created', `#${id} ${f.name} shop ${s.id}`);
+    events.emit('shop', { shopId: s.id });
     return { id };
   });
   shared('PATCH', '/api/owner/services/:id', OWNER, '/api/admin/services/:id', (ctx) => {
-    const cur = q('SELECT * FROM services WHERE id = ?').get(int(ctx.params.id, 'Service', { min: 1 }));
-    if (!cur) throw notFound();
+    const cur = mine(ctx, q('SELECT * FROM services WHERE id = ?').get(int(ctx.params.id, 'Service', { min: 1 })));
     const f = svcFields(ctx.body, cur);
     if (f.mins % 30) throw bad('Minutes must be a multiple of 30.');
     q('UPDATE services SET name = ?, blurb = ?, mins = ?, price = ?, points = ?, active = ? WHERE id = ?').run(f.name, f.blurb, f.mins, f.price, f.points, f.active, cur.id);
     audit(ctx, 'service.updated', `#${cur.id} ${f.name}`);
-    events.emit('shop', {});
+    events.emit('shop', { shopId: cur.shop_id });
     return { ok: true };
   });
 
   shared('POST', '/api/owner/rewards', OWNER, '/api/admin/rewards', (ctx) => {
+    const s = ctxShop(ctx);
     const name = str(ctx.body.name, 'Reward', { max: 60 }), cost = int(ctx.body.cost, 'Points needed', { min: 1, max: 100_000 });
-    const id = Number(q('INSERT INTO rewards (name, cost) VALUES (?, ?)').run(name, cost).lastInsertRowid);
-    audit(ctx, 'reward.created', `#${id} ${name}`);
+    const id = Number(q('INSERT INTO rewards (name, cost, shop_id) VALUES (?, ?, ?)').run(name, cost, s.id).lastInsertRowid);
+    audit(ctx, 'reward.created', `#${id} ${name} shop ${s.id}`);
     return { id };
   });
   shared('PATCH', '/api/owner/rewards/:id', OWNER, '/api/admin/rewards/:id', (ctx) => {
-    const cur = q('SELECT * FROM rewards WHERE id = ?').get(int(ctx.params.id, 'Reward', { min: 1 }));
-    if (!cur) throw notFound();
+    const cur = mine(ctx, q('SELECT * FROM rewards WHERE id = ?').get(int(ctx.params.id, 'Reward', { min: 1 })));
     const name = ctx.body.name !== undefined ? str(ctx.body.name, 'Reward', { max: 60 }) : cur.name;
     const cost = ctx.body.cost !== undefined ? int(ctx.body.cost, 'Points needed', { min: 1, max: 100_000 }) : cur.cost;
     const active = ctx.body.active !== undefined ? (bool(ctx.body.active) ? 1 : 0) : cur.active;
@@ -846,55 +910,68 @@ export function registerRoutes(app) {
     return { ok: true };
   });
 
+  // ---------- customers: a shop sees the people who signed up through it, booked there or hold its points ----------
+  const KNOWS = `(u.shop_id = ? OR EXISTS (SELECT 1 FROM bookings kb WHERE kb.customer_id = u.id AND kb.shop_id = ?)
+    OR EXISTS (SELECT 1 FROM points kp WHERE kp.customer_id = u.id AND kp.shop_id = ?))`;
+  function shopCustomer(ctx, s, id, cols = 'u.id, u.name') {
+    const u = q(`SELECT ${cols} FROM users u WHERE u.id = ? AND u.role = 'customer' AND ${KNOWS}`).get(int(id, 'Customer', { min: 1 }), s.id, s.id, s.id);
+    if (!u) throw notFound('Customer not found.');
+    return u;
+  }
+
   shared('GET', '/api/owner/customers', OWNER, '/api/admin/customers', (ctx) => {
+    const s = ctxShop(ctx);
     const term = str(ctx.query.get('q') || '', 'Search', { max: 60, required: false });
     const like = '%' + term.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
     const rows = q(`SELECT u.id, u.name, u.email, u.phone, u.created_at,
-        (SELECT COALESCE(SUM(delta), 0) FROM points p WHERE p.customer_id = u.id) AS balance,
-        (SELECT COUNT(*) FROM bookings b WHERE b.customer_id = u.id AND b.status = 'completed') AS visits
-      FROM users u WHERE u.role = 'customer' AND u.active = 1
+        (SELECT COALESCE(SUM(delta), 0) FROM points p WHERE p.customer_id = u.id AND p.shop_id = ?) AS balance,
+        (SELECT COUNT(*) FROM bookings b WHERE b.customer_id = u.id AND b.shop_id = ? AND b.status = 'completed') AS visits
+      FROM users u WHERE u.role = 'customer' AND u.active = 1 AND ${KNOWS}
         AND (u.name LIKE ? ESCAPE '\\' OR u.email LIKE ? ESCAPE '\\' OR u.phone LIKE ? ESCAPE '\\')
-      ORDER BY u.name LIMIT 50`).all(like, like, like);
+      ORDER BY u.name LIMIT 50`).all(s.id, s.id, s.id, s.id, s.id, like, like, like);
     return { customers: rows };
   });
 
   shared('GET', '/api/owner/customers/:id', OWNER, '/api/admin/customers/:id', (ctx) => {
-    const u = q("SELECT id, name, email, phone, created_at FROM users WHERE id = ? AND role = 'customer'").get(int(ctx.params.id, 'Customer', { min: 1 }));
-    if (!u) throw notFound();
+    const s = ctxShop(ctx);
+    const u = shopCustomer(ctx, s, ctx.params.id, 'u.id, u.name, u.email, u.phone, u.created_at');
     return {
-      customer: { ...u, balance: balance(u.id) },
-      bookings: q(BOOKING_SELECT + ' WHERE b.customer_id = ? ORDER BY b.date DESC, b.start_min DESC LIMIT 50').all(u.id).map(serialBooking),
-      ledger: q('SELECT delta, kind, label, created_at AS at FROM points WHERE customer_id = ? ORDER BY id DESC LIMIT 50').all(u.id),
+      customer: { ...u, balance: balance(u.id, s.id) },
+      bookings: q(BOOKING_SELECT + ' WHERE b.customer_id = ? AND b.shop_id = ? ORDER BY b.date DESC, b.start_min DESC LIMIT 50').all(u.id, s.id).map(serialBooking),
+      ledger: q('SELECT delta, kind, label, created_at AS at FROM points WHERE customer_id = ? AND shop_id = ? ORDER BY id DESC LIMIT 50').all(u.id, s.id),
     };
   });
 
   shared('POST', '/api/owner/customers/:id/points', OWNER, '/api/admin/customers/:id/points', (ctx) => {
-    const u = q("SELECT id, name FROM users WHERE id = ? AND role = 'customer'").get(int(ctx.params.id, 'Customer', { min: 1 }));
-    if (!u) throw notFound();
+    const s = ctxShop(ctx);
+    const u = shopCustomer(ctx, s, ctx.params.id);
     const delta = int(ctx.body.delta, 'Points', { min: -100_000, max: 100_000 });
     if (!delta) throw bad('Enter a number of points other than zero.');
     const label = str(ctx.body.reason, 'Reason', { max: 80, required: false }) || 'Adjusted by the shop';
-    if (balance(u.id) + delta < 0) throw conflict('That would take the balance below zero.');
-    q("INSERT INTO points (customer_id, delta, kind, label, created_by) VALUES (?, ?, 'adjust', ?, ?)").run(u.id, delta, label, ctx.user.id);
-    audit(ctx, 'points.adjusted', `${u.id} ${delta} ${label}`);
-    return { balance: balance(u.id) };
+    if (balance(u.id, s.id) + delta < 0) throw conflict('That would take the balance below zero.');
+    q("INSERT INTO points (customer_id, delta, kind, label, created_by, shop_id) VALUES (?, ?, 'adjust', ?, ?, ?)").run(u.id, delta, label, ctx.user.id, s.id);
+    audit(ctx, 'points.adjusted', `${u.id} ${delta} ${label} shop ${s.id}`);
+    return { balance: balance(u.id, s.id) };
   });
 
-  shared('GET', '/api/owner/redemptions', OWNER, '/api/admin/redemptions', () => ({
-    redemptions: q(`SELECT r.id, r.code, r.reward, r.cost, r.status, r.created_at AS at, u.id AS customerId, u.name, u.phone,
-      (SELECT COALESCE(SUM(delta), 0) FROM points p WHERE p.customer_id = u.id) AS balance
-      FROM redemptions r JOIN users u ON u.id = r.customer_id ORDER BY (r.status = 'asked') DESC, r.id DESC LIMIT 100`).all(),
-  }));
+  shared('GET', '/api/owner/redemptions', OWNER, '/api/admin/redemptions', (ctx) => {
+    const s = ctxShop(ctx);
+    return {
+      redemptions: q(`SELECT r.id, r.code, r.reward, r.cost, r.status, r.created_at AS at, u.id AS customerId, u.name, u.phone,
+        (SELECT COALESCE(SUM(delta), 0) FROM points p WHERE p.customer_id = u.id AND p.shop_id = r.shop_id) AS balance
+        FROM redemptions r JOIN users u ON u.id = r.customer_id WHERE r.shop_id = ? ORDER BY (r.status = 'asked') DESC, r.id DESC LIMIT 100`).all(s.id),
+    };
+  });
 
   shared('POST', '/api/owner/redemptions/:id/:decision', OWNER, '/api/admin/redemptions/:id/:decision', (ctx) => {
     const decision = ctx.params.decision;
     if (!['grant', 'reject'].includes(decision)) throw notFound();
-    const x = q("SELECT * FROM redemptions WHERE id = ?").get(int(ctx.params.id, 'Request', { min: 1 }));
-    if (!x || x.status !== 'asked') throw conflict('This request has already been handled.');
+    const x = mine(ctx, q('SELECT * FROM redemptions WHERE id = ?').get(int(ctx.params.id, 'Request', { min: 1 })), 'Request not found.');
+    if (x.status !== 'asked') throw conflict('This request has already been handled.');
     tx(db, () => {
       if (decision === 'grant') {
-        if (balance(x.customer_id) < x.cost) throw conflict('The customer no longer has enough points.');
-        q("INSERT INTO points (customer_id, delta, kind, label, redemption_id, created_by) VALUES (?, ?, 'redeem', ?, ?, ?)").run(x.customer_id, -x.cost, x.reward, x.id, ctx.user.id);
+        if (balance(x.customer_id, x.shop_id) < x.cost) throw conflict('The customer no longer has enough points.');
+        q("INSERT INTO points (customer_id, delta, kind, label, redemption_id, created_by, shop_id) VALUES (?, ?, 'redeem', ?, ?, ?, ?)").run(x.customer_id, -x.cost, x.reward, x.id, ctx.user.id, x.shop_id);
       }
       q("UPDATE redemptions SET status = ?, decided_by = ?, decided_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
         .run(decision === 'grant' ? 'granted' : 'rejected', ctx.user.id, x.id);
@@ -904,7 +981,7 @@ export function registerRoutes(app) {
   });
 
   // ======================= growth: deals, gift cards, money report =======================
-  function promoFields(body, cur = {}) {
+  function promoFields(body, cur = {}, shopId = cur.shop_id) {
     const has = (k) => body[k] !== undefined;
     const optDate = (v, name) => { if (v === '' || v === null) return null; if (!isDate(v)) throw bad(`${name} must be a date.`); return v; };
     const optTime = (v, name) => { if (v === '' || v === null) return null; const m = toMin(v); if (Number.isNaN(m)) throw bad(`${name} must look like 10:00.`); return m; };
@@ -921,7 +998,7 @@ export function registerRoutes(app) {
       if (days.length === 7) days = [];
     }
     let serviceId = has('serviceId') ? (body.serviceId ? int(body.serviceId, 'Service', { min: 1 }) : null) : cur.service_id ?? null;
-    if (serviceId && !q('SELECT 1 FROM services WHERE id = ?').get(serviceId)) throw notFound('Service not found.');
+    if (serviceId && !q('SELECT 1 FROM services WHERE id = ? AND shop_id = ?').get(serviceId, shopId)) throw notFound('Service not found.');
     const f = {
       code: code || null, kind, value, serviceId, days: JSON.stringify(days),
       name: has('name') ? str(body.name, 'Name', { max: 60 }) : cur.name,
@@ -942,23 +1019,23 @@ export function registerRoutes(app) {
   const promoOut = (p) => ({ ...publicDeal(p), code: p.code, maxUses: p.max_uses, active: !!p.active, createdAt: p.created_at,
     uses: promoUses(p.id), given: q("SELECT COALESCE(SUM(discount), 0) AS n FROM bookings WHERE promo_id = ? AND status != 'cancelled'").get(p.id).n });
 
-  shared('GET', '/api/owner/promos', OWNER, '/api/admin/promos', () => ({ promos: q('SELECT * FROM promos ORDER BY active DESC, id DESC').all().map(promoOut) }));
+  shared('GET', '/api/owner/promos', OWNER, '/api/admin/promos', (ctx) => ({ promos: q('SELECT * FROM promos WHERE shop_id = ? ORDER BY active DESC, id DESC').all(ctxShop(ctx).id).map(promoOut) }));
   shared('POST', '/api/owner/promos', OWNER, '/api/admin/promos', (ctx) => {
-    const f = promoFields(ctx.body);
-    const id = Number(q(`INSERT INTO promos (code, name, kind, value, service_id, days, from_min, to_min, starts, ends, max_uses, first_visit, active)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(f.code, f.name, f.kind, f.value, f.serviceId, f.days, f.from, f.to, f.starts, f.ends, f.maxUses, f.firstVisit, f.active).lastInsertRowid);
-    audit(ctx, 'promo.created', `#${id} ${f.code || 'auto'} ${f.value}${f.kind === 'percent' ? '%' : ''}`);
-    events.emit('shop', {});
+    const s = ctxShop(ctx);
+    const f = promoFields(ctx.body, {}, s.id);
+    const id = Number(q(`INSERT INTO promos (code, name, kind, value, service_id, days, from_min, to_min, starts, ends, max_uses, first_visit, active, shop_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(f.code, f.name, f.kind, f.value, f.serviceId, f.days, f.from, f.to, f.starts, f.ends, f.maxUses, f.firstVisit, f.active, s.id).lastInsertRowid);
+    audit(ctx, 'promo.created', `#${id} ${f.code || 'auto'} ${f.value}${f.kind === 'percent' ? '%' : ''} shop ${s.id}`);
+    events.emit('shop', { shopId: s.id });
     return { id };
   });
   shared('PATCH', '/api/owner/promos/:id', OWNER, '/api/admin/promos/:id', (ctx) => {
-    const cur = q('SELECT * FROM promos WHERE id = ?').get(int(ctx.params.id, 'Promo', { min: 1 }));
-    if (!cur) throw notFound();
+    const cur = mine(ctx, q('SELECT * FROM promos WHERE id = ?').get(int(ctx.params.id, 'Promo', { min: 1 })));
     const f = promoFields(ctx.body, cur);
     q(`UPDATE promos SET code = ?, name = ?, kind = ?, value = ?, service_id = ?, days = ?, from_min = ?, to_min = ?, starts = ?, ends = ?, max_uses = ?, first_visit = ?, active = ? WHERE id = ?`)
       .run(f.code, f.name, f.kind, f.value, f.serviceId, f.days, f.from, f.to, f.starts, f.ends, f.maxUses, f.firstVisit, f.active, cur.id);
     audit(ctx, 'promo.updated', `#${cur.id} active=${f.active}`);
-    events.emit('shop', {});
+    events.emit('shop', { shopId: cur.shop_id });
     return { ok: true };
   });
 
@@ -969,36 +1046,32 @@ export function registerRoutes(app) {
   }
   const giftOut = (g, today) => ({ id: g.id, code: g.code, amount: g.amount, balance: g.balance, buyer: g.buyer, recipient: g.recipient, note: g.note,
     expires: g.expires, active: !!g.active, expired: !!(g.expires && g.expires < today), createdAt: g.created_at });
-  const giftRow = (id) => {
-    const g = q('SELECT * FROM gift_cards WHERE id = ?').get(int(id, 'Gift card', { min: 1 }));
-    if (!g) throw notFound('Gift card not found.');
-    return g;
-  };
+  const giftRow = (ctx, id) => mine(ctx, q('SELECT * FROM gift_cards WHERE id = ?').get(int(id, 'Gift card', { min: 1 })), 'Gift card not found.');
 
   shared('GET', '/api/owner/giftcards', OWNER, '/api/admin/giftcards', (ctx) => {
-    const today = shopNow(shop().tz).date;
+    const s = ctxShop(ctx), today = shopNow(s.tz).date;
     const term = str(ctx.query.get('q') || '', 'Search', { max: 60, required: false });
     const like = '%' + term.replace(/[\\%_]/g, (c) => '\\' + c) + '%', code = giftCode(term);
-    const cards = q(`SELECT * FROM gift_cards WHERE ? = '' OR code = ? OR buyer LIKE ? ESCAPE '\\' OR recipient LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 100`).all(term, code, like, like);
+    const cards = q(`SELECT * FROM gift_cards WHERE shop_id = ? AND (? = '' OR code = ? OR buyer LIKE ? ESCAPE '\\' OR recipient LIKE ? ESCAPE '\\') ORDER BY id DESC LIMIT 100`).all(s.id, term, code, like, like);
     return {
       cards: cards.map((g) => giftOut(g, today)),
       totals: {
-        sold: q('SELECT COALESCE(SUM(amount), 0) AS n FROM gift_cards').get().n,
-        outstanding: q('SELECT COALESCE(SUM(balance), 0) AS n FROM gift_cards WHERE active = 1 AND (expires IS NULL OR expires >= ?)').get(today).n,
-        count: q('SELECT COUNT(*) AS n FROM gift_cards').get().n,
+        sold: q('SELECT COALESCE(SUM(amount), 0) AS n FROM gift_cards WHERE shop_id = ?').get(s.id).n,
+        outstanding: q('SELECT COALESCE(SUM(balance), 0) AS n FROM gift_cards WHERE shop_id = ? AND active = 1 AND (expires IS NULL OR expires >= ?)').get(s.id, today).n,
+        count: q('SELECT COUNT(*) AS n FROM gift_cards WHERE shop_id = ?').get(s.id).n,
       },
     };
   });
   shared('GET', '/api/owner/giftcards/:id', OWNER, '/api/admin/giftcards/:id', (ctx) => {
-    const g = giftRow(ctx.params.id);
+    const g = giftRow(ctx, ctx.params.id);
     return {
-      card: giftOut(g, shopNow(shop().tz).date),
+      card: giftOut(g, shopNow(shopOf(g.shop_id).tz).date),
       moves: q(`SELECT m.kind, m.delta, m.note, m.created_at AS at, b.ref, u.name AS by FROM gift_moves m LEFT JOIN bookings b ON b.id = m.booking_id
         LEFT JOIN users u ON u.id = m.created_by WHERE m.card_id = ? ORDER BY m.id DESC`).all(g.id),
     };
   });
   shared('POST', '/api/owner/giftcards', OWNER, '/api/admin/giftcards', (ctx) => {
-    const b = ctx.body, today = shopNow(shop().tz).date;
+    const s = ctxShop(ctx), b = ctx.body, today = shopNow(s.tz).date;
     const amount = int(b.amount, 'Amount', { min: 1, max: 1_000_000 });
     const buyer = str(b.buyer, 'Bought by', { max: 60, required: false }), recipient = str(b.recipient, 'For', { max: 60, required: false });
     const note = str(b.note, 'Note', { max: 160, required: false });
@@ -1006,8 +1079,8 @@ export function registerRoutes(app) {
     const card = tx(db, () => {
       let code;
       do { code = `${shortCode(4)}-${shortCode(4)}`; } while (q('SELECT 1 FROM gift_cards WHERE code = ?').get(code));
-      const id = Number(q('INSERT INTO gift_cards (code, amount, balance, buyer, recipient, note, expires, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(code, amount, amount, buyer, recipient, note, expires, ctx.user.id).lastInsertRowid);
+      const id = Number(q('INSERT INTO gift_cards (code, amount, balance, buyer, recipient, note, expires, created_by, shop_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(code, amount, amount, buyer, recipient, note, expires, ctx.user.id, s.id).lastInsertRowid);
       q("INSERT INTO gift_moves (card_id, kind, delta, note, created_by) VALUES (?, 'issue', ?, ?, ?)").run(id, amount, buyer ? `Sold to ${buyer}` : 'Sold', ctx.user.id);
       return q('SELECT * FROM gift_cards WHERE id = ?').get(id);
     });
@@ -1015,12 +1088,12 @@ export function registerRoutes(app) {
     return { card: giftOut(card, today) };
   });
   shared('POST', '/api/owner/giftcards/:id/use', OWNER, '/api/admin/giftcards/:id/use', (ctx) => {
-    const g = giftRow(ctx.params.id), today = shopNow(shop().tz).date;
+    const g = giftRow(ctx, ctx.params.id), today = shopNow(shopOf(g.shop_id).tz).date;
     if (!g.active) throw conflict('This gift card was cancelled.');
     if (g.expires && g.expires < today) throw conflict(`This gift card expired on ${niceDay(g.expires)}.`);
     const amount = int(ctx.body.amount, 'Amount', { min: 1, max: 1_000_000 });
     const ref = str(ctx.body.ref, 'Booking ref', { max: 12, required: false }).toUpperCase();
-    const booking = ref ? q('SELECT id FROM bookings WHERE ref = ?').get(ref) : null;
+    const booking = ref ? q('SELECT id FROM bookings WHERE ref = ? AND shop_id = ?').get(ref, g.shop_id) : null;
     if (ref && !booking) throw notFound('No booking with that ref.');
     const note = str(ctx.body.note, 'Note', { max: 160, required: false });
     tx(db, () => {
@@ -1031,7 +1104,7 @@ export function registerRoutes(app) {
     return { balance: q('SELECT balance FROM gift_cards WHERE id = ?').get(g.id).balance };
   });
   shared('POST', '/api/owner/giftcards/:id/void', OWNER, '/api/admin/giftcards/:id/void', (ctx) => {
-    const g = giftRow(ctx.params.id);
+    const g = giftRow(ctx, ctx.params.id);
     if (!g.active) return { ok: true };
     const note = str(ctx.body.reason, 'Reason', { max: 160, required: false });
     tx(db, () => {
@@ -1044,16 +1117,17 @@ export function registerRoutes(app) {
 
   // ---------- money report for one month ----------
   shared('GET', '/api/owner/report', OWNER, '/api/admin/report', (ctx) => {
-    const s = shop(), now = shopNow(s.tz);
+    const s = ctxShop(ctx), now = shopNow(s.tz), sid = s.id;
     const month = ctx.query.get('month') || now.date.slice(0, 7);
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw bad('Month must look like 2026-01.');
     const from = month + '-01', to = month + '-31';
     const one = (sql, ...a) => q(sql).get(...a).n;
-    const done = "status = 'completed' AND date BETWEEN ? AND ?";
+    // Every query below is limited to this one shop through `done` or an explicit shop_id.
+    const done = `shop_id = ${Number(sid)} AND status = 'completed' AND date BETWEEN ? AND ?`;
     const revenue = one(`SELECT COALESCE(SUM(price), 0) AS n FROM bookings WHERE ${done}`, from, to);
     const visits = one(`SELECT COUNT(*) AS n FROM bookings WHERE ${done}`, from, to);
     const customersSeen = q(`SELECT DISTINCT customer_id AS id FROM bookings WHERE ${done}`).all(from, to);
-    const returning = customersSeen.filter((c) => q("SELECT 1 FROM bookings WHERE customer_id = ? AND status = 'completed' AND date < ?").get(c.id, from)).length;
+    const returning = customersSeen.filter((c) => q("SELECT 1 FROM bookings WHERE customer_id = ? AND shop_id = ? AND status = 'completed' AND date < ?").get(c.id, sid, from)).length;
     // Month labels for the trend: this month and the five before it.
     const months = [];
     for (let i = 5, [y, m] = month.split('-').map(Number); i >= 0; i--) {
@@ -1067,27 +1141,27 @@ export function registerRoutes(app) {
       totals: {
         revenue, visits, avg: visits ? Math.round(revenue / visits) : 0,
         discounts: one(`SELECT COALESCE(SUM(discount), 0) AS n FROM bookings WHERE ${done}`, from, to),
-        noshows: one("SELECT COUNT(*) AS n FROM bookings WHERE status = 'noshow' AND date BETWEEN ? AND ?", from, to),
-        noshowLost: one("SELECT COALESCE(SUM(price), 0) AS n FROM bookings WHERE status = 'noshow' AND date BETWEEN ? AND ?", from, to),
-        cancelled: one("SELECT COUNT(*) AS n FROM bookings WHERE status = 'cancelled' AND date BETWEEN ? AND ?", from, to),
+        noshows: one("SELECT COUNT(*) AS n FROM bookings WHERE shop_id = ? AND status = 'noshow' AND date BETWEEN ? AND ?", sid, from, to),
+        noshowLost: one("SELECT COALESCE(SUM(price), 0) AS n FROM bookings WHERE shop_id = ? AND status = 'noshow' AND date BETWEEN ? AND ?", sid, from, to),
+        cancelled: one("SELECT COUNT(*) AS n FROM bookings WHERE shop_id = ? AND status = 'cancelled' AND date BETWEEN ? AND ?", sid, from, to),
         customers: customersSeen.length, returning,
-        newCustomers: one("SELECT COUNT(*) AS n FROM users WHERE role = 'customer' AND substr(created_at, 1, 7) = ?", month),
-        referred: one("SELECT COUNT(*) AS n FROM users WHERE role = 'customer' AND referred_by IS NOT NULL AND substr(created_at, 1, 7) = ?", month),
-        booked: one("SELECT COALESCE(SUM(price), 0) AS n FROM bookings WHERE status = 'booked' AND (date > ? OR (date = ? AND start_min > ?))", now.date, now.date, now.min),
-        giftSold: one('SELECT COALESCE(SUM(amount), 0) AS n FROM gift_cards WHERE substr(created_at, 1, 7) = ?', month),
-        giftUsed: one("SELECT COALESCE(-SUM(delta), 0) AS n FROM gift_moves WHERE kind = 'use' AND substr(created_at, 1, 7) = ?", month),
-        giftOutstanding: one('SELECT COALESCE(SUM(balance), 0) AS n FROM gift_cards WHERE active = 1 AND (expires IS NULL OR expires >= ?)', now.date),
-        waitlist: one('SELECT COUNT(*) AS n FROM waitlist WHERE date BETWEEN ? AND ?', from, to),
+        newCustomers: one("SELECT COUNT(*) AS n FROM users WHERE role = 'customer' AND shop_id = ? AND substr(created_at, 1, 7) = ?", sid, month),
+        referred: one("SELECT COUNT(*) AS n FROM users WHERE role = 'customer' AND shop_id = ? AND referred_by IS NOT NULL AND substr(created_at, 1, 7) = ?", sid, month),
+        booked: one("SELECT COALESCE(SUM(price), 0) AS n FROM bookings WHERE shop_id = ? AND status = 'booked' AND (date > ? OR (date = ? AND start_min > ?))", sid, now.date, now.date, now.min),
+        giftSold: one('SELECT COALESCE(SUM(amount), 0) AS n FROM gift_cards WHERE shop_id = ? AND substr(created_at, 1, 7) = ?', sid, month),
+        giftUsed: one("SELECT COALESCE(-SUM(m.delta), 0) AS n FROM gift_moves m JOIN gift_cards g ON g.id = m.card_id WHERE g.shop_id = ? AND m.kind = 'use' AND substr(m.created_at, 1, 7) = ?", sid, month),
+        giftOutstanding: one('SELECT COALESCE(SUM(balance), 0) AS n FROM gift_cards WHERE shop_id = ? AND active = 1 AND (expires IS NULL OR expires >= ?)', sid, now.date),
+        waitlist: one('SELECT COUNT(*) AS n FROM waitlist WHERE shop_id = ? AND date BETWEEN ? AND ?', sid, from, to),
       },
       months,
       days: Array.from({ length: lastDay }, (_, i) => { const d = `${month}-${String(i + 1).padStart(2, '0')}`; return { date: d, revenue: daily[d] || 0 }; }),
       barbers: q(`SELECT br.name, COUNT(*) AS visits, SUM(b.price) AS revenue, SUM(b.discount) AS discounts FROM bookings b JOIN barbers br ON br.id = b.barber_id
-        WHERE b.status = 'completed' AND b.date BETWEEN ? AND ? GROUP BY b.barber_id ORDER BY revenue DESC`).all(from, to),
+        WHERE b.shop_id = ? AND b.status = 'completed' AND b.date BETWEEN ? AND ? GROUP BY b.barber_id ORDER BY revenue DESC`).all(sid, from, to),
       services: q(`SELECT service AS name, COUNT(*) AS visits, SUM(price) AS revenue FROM bookings WHERE ${done} GROUP BY service ORDER BY revenue DESC`).all(from, to),
       promos: q(`SELECT promo_label AS name, COUNT(*) AS uses, SUM(discount) AS given, SUM(price) AS revenue FROM bookings
-        WHERE promo_id IS NOT NULL AND status != 'cancelled' AND date BETWEEN ? AND ? GROUP BY promo_id ORDER BY uses DESC`).all(from, to),
+        WHERE shop_id = ? AND promo_id IS NOT NULL AND status != 'cancelled' AND date BETWEEN ? AND ? GROUP BY promo_id ORDER BY uses DESC`).all(sid, from, to),
       top: q(`SELECT u.name, COUNT(*) AS visits, SUM(b.price) AS spent FROM bookings b JOIN users u ON u.id = b.customer_id
-        WHERE b.status = 'completed' AND b.date BETWEEN ? AND ? GROUP BY b.customer_id ORDER BY spent DESC LIMIT 5`).all(from, to),
+        WHERE b.shop_id = ? AND b.status = 'completed' AND b.date BETWEEN ? AND ? GROUP BY b.customer_id ORDER BY spent DESC LIMIT 5`).all(sid, from, to),
     };
   });
 
@@ -1101,12 +1175,13 @@ export function registerRoutes(app) {
   });
   r.add('POST', '/api/admin/password', ADMIN, changePassword);
 
-  r.add('GET', '/api/admin/stats', ADMIN, () => {
-    const s = shop(), now = shopNow(s.tz);
+  // Accounts and security are for the whole app; bookings and money are for the shop picked in the panel.
+  r.add('GET', '/api/admin/stats', ADMIN, (ctx) => {
+    const s = ctxShop(ctx), now = shopNow(s.tz);
     const byRole = Object.fromEntries(q('SELECT role, COUNT(*) AS n FROM users WHERE active = 1 GROUP BY role').all().map((x) => [x.role, x.n]));
-    const byStatus = Object.fromEntries(q('SELECT status, COUNT(*) AS n FROM bookings GROUP BY status').all().map((x) => [x.status, x.n]));
+    const byStatus = Object.fromEntries(q('SELECT status, COUNT(*) AS n FROM bookings WHERE shop_id = ? GROUP BY status').all(s.id).map((x) => [x.status, x.n]));
     const from = addDays(now.date, -13);
-    const daily = q("SELECT date, COUNT(*) AS n FROM bookings WHERE date BETWEEN ? AND ? AND status != 'cancelled' GROUP BY date").all(from, addDays(now.date, 7));
+    const daily = q("SELECT date, COUNT(*) AS n FROM bookings WHERE shop_id = ? AND date BETWEEN ? AND ? AND status != 'cancelled' GROUP BY date").all(s.id, from, addDays(now.date, 7));
     const map = Object.fromEntries(daily.map((d) => [d.date, d.n]));
     const days = Array.from({ length: 21 }, (_, i) => { const d = addDays(from, i); return { date: d, n: map[d] || 0 }; });
     return {
@@ -1114,8 +1189,9 @@ export function registerRoutes(app) {
       sessions: q('SELECT COUNT(*) AS n FROM sessions WHERE expires_at > ?').get(Date.now()).n,
       locked: q('SELECT COUNT(*) AS n FROM users WHERE locked_until > ?').get(Date.now()).n,
       failed24h: q("SELECT COUNT(*) AS n FROM audit WHERE action LIKE '%login.failed' AND created_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 day')").get().n,
-      revenue: q("SELECT COALESCE(SUM(price), 0) AS n FROM bookings WHERE status = 'completed'").get().n,
+      revenue: q("SELECT COALESCE(SUM(price), 0) AS n FROM bookings WHERE shop_id = ? AND status = 'completed'").get(s.id).n,
       shop: s,
+      shops: q('SELECT COUNT(*) AS n FROM shops WHERE active = 1').get().n,
     };
   });
 
@@ -1125,9 +1201,9 @@ export function registerRoutes(app) {
     if (role && !['admin', 'owner', 'barber', 'customer'].includes(role)) throw bad('Unknown role.');
     const like = '%' + term.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
     const users = q(`SELECT u.id, u.role, u.name, u.email, u.phone, u.active, u.locked_until > ? AS locked, u.must_change_password AS mustChange,
-        u.created_at, u.last_login_at, b.id AS barberId,
+        u.created_at, u.last_login_at, b.id AS barberId, COALESCE(b.shop_id, u.shop_id) AS shopId, sh.name AS shop,
         (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > ?) AS sessions
-      FROM users u LEFT JOIN barbers b ON b.user_id = u.id
+      FROM users u LEFT JOIN barbers b ON b.user_id = u.id LEFT JOIN shops sh ON sh.id = COALESCE(b.shop_id, u.shop_id)
       WHERE (? = '' OR u.role = ?) AND (u.name LIKE ? ESCAPE '\\' OR u.email LIKE ? ESCAPE '\\' OR u.phone LIKE ? ESCAPE '\\')
       ORDER BY u.id DESC LIMIT 200`).all(Date.now(), Date.now(), role, role, like, like, like);
     return { users };
@@ -1137,33 +1213,38 @@ export function registerRoutes(app) {
     const role = ctx.body.role;
     if (!['admin', 'owner', 'barber', 'customer'].includes(role)) throw bad('Pick a role.');
     const name = str(ctx.body.name, 'Name', { min: 2, max: 60 }), ph = phone(ctx.body.phone, false);
-    const id = await makeLogin(ctx, role, name, ctx.body.email, ctx.body.password, ph);
-    if (role === 'barber') linkBarber(id, name, ctx.body.barberId);
+    // Owners and barbers work at one shop: the one named, or the one picked in the panel.
+    const shopId = ctx.body.shopId ? shopOf(int(ctx.body.shopId, 'Shop', { min: 1 })).id : ctxShop(ctx).id;
+    const id = await makeLogin(ctx, role, name, ctx.body.email, ctx.body.password, ph, shopId);
+    if (role === 'barber') linkBarber(id, name, ctx.body.barberId, shopId);
     return { id };
   });
 
-  function linkBarber(uid, name, barberId) {
-    if (q('SELECT 1 FROM barbers WHERE user_id = ?').get(uid)) return;
+  // Gives a barber login a chair at shopId: an existing barber profile there, or a new one.
+  function linkBarber(uid, name, barberId, shopId) {
+    q('UPDATE users SET shop_id = ? WHERE id = ?').run(shopId, uid);
+    if (q('SELECT 1 FROM barbers WHERE user_id = ? AND shop_id = ?').get(uid, shopId)) return;
+    q('UPDATE barbers SET user_id = NULL WHERE user_id = ?').run(uid);
     if (barberId) {
-      const b = q('SELECT * FROM barbers WHERE id = ?').get(int(barberId, 'Barber', { min: 1 }));
-      if (!b) throw notFound('Barber not found.');
+      const b = q('SELECT * FROM barbers WHERE id = ? AND shop_id = ?').get(int(barberId, 'Barber', { min: 1 }), shopId);
+      if (!b) throw notFound('Barber not found in that shop.');
       if (b.user_id) throw conflict('That barber already has a login.');
       if (b.removed) throw conflict('That barber was removed. Restore them first.');
       q('UPDATE barbers SET user_id = ? WHERE id = ?').run(uid, b.id);
     } else {
-      const sort = q('SELECT COALESCE(MAX(sort), 0) + 1 AS n FROM barbers').get().n;
-      q('INSERT INTO barbers (user_id, name, sort) VALUES (?, ?, ?)').run(uid, name, sort);
+      const sort = q('SELECT COALESCE(MAX(sort), 0) + 1 AS n FROM barbers WHERE shop_id = ?').get(shopId).n;
+      q('INSERT INTO barbers (user_id, name, sort, shop_id) VALUES (?, ?, ?, ?)').run(uid, name, sort, shopId);
     }
-    events.emit('shop', {});
+    events.emit('shop', { shopId });
   }
 
-  r.add('GET', '/api/admin/barbers', ADMIN, () => {
-    const now = shopNow(shop().tz);
+  r.add('GET', '/api/admin/barbers', ADMIN, (ctx) => {
+    const s = ctxShop(ctx), now = shopNow(s.tz);
     return {
       barbers: q(`SELECT b.id, b.name, b.bio, b.active, b.removed, b.sort, b.user_id AS userId, u.email AS login, u.active AS loginActive,
           (SELECT COUNT(*) FROM bookings x WHERE x.barber_id = b.id AND x.status = 'booked' AND (x.date > ? OR (x.date = ? AND x.start_min > ?))) AS upcoming,
           (SELECT COUNT(*) FROM bookings x WHERE x.barber_id = b.id AND x.status = 'completed') AS done
-        FROM barbers b LEFT JOIN users u ON u.id = b.user_id ORDER BY b.removed, b.sort, b.id`).all(now.date, now.date, now.min),
+        FROM barbers b LEFT JOIN users u ON u.id = b.user_id WHERE b.shop_id = ? ORDER BY b.removed, b.sort, b.id`).all(now.date, now.date, now.min, s.id),
     };
   });
   r.add('POST', '/api/admin/barbers', ADMIN, createBarber);
@@ -1187,14 +1268,18 @@ export function registerRoutes(app) {
     const ph = b.phone !== undefined ? phone(b.phone, false) : u.phone;
     const em = b.email !== undefined ? email(b.email) : u.email;
     if (em !== u.email && q('SELECT 1 FROM users WHERE email = ? AND id != ?').get(em, u.id)) throw conflict('That email already has an account.');
+    // Staff work at one shop. A barber's current shop is their chair's shop.
+    const curShop = q('SELECT shop_id FROM barbers WHERE user_id = ?').get(u.id)?.shop_id ?? u.shop_id;
+    const shopId = b.shopId ? shopOf(int(b.shopId, 'Shop', { min: 1 })).id : curShop;
     tx(db, () => {
-      q('UPDATE users SET role = ?, active = ?, name = ?, phone = ?, email = ? WHERE id = ?').run(role, active, name, ph, em, u.id);
+      q('UPDATE users SET role = ?, active = ?, name = ?, phone = ?, email = ?, shop_id = ? WHERE id = ?').run(role, active, name, ph, em, shopId, u.id);
       if (b.unlock) q('UPDATE users SET failed_logins = 0, locked_until = 0 WHERE id = ?').run(u.id);
-      if (role !== u.role || !active) q('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+      // A new role or shop means new permissions, so they sign in again.
+      if (role !== u.role || !active || shopId !== curShop) q('DELETE FROM sessions WHERE user_id = ?').run(u.id);
       if (u.role === 'barber' && role !== 'barber') q('UPDATE barbers SET user_id = NULL WHERE user_id = ?').run(u.id);
-      if (role === 'barber') { linkBarber(u.id, name, b.barberId); q('UPDATE barbers SET name = ? WHERE user_id = ?').run(name, u.id); }
+      if (role === 'barber') { linkBarber(u.id, name, b.barberId, shopId); q('UPDATE barbers SET name = ? WHERE user_id = ?').run(name, u.id); }
     });
-    audit(ctx, 'user.updated', `#${u.id} role=${role} active=${active}${b.unlock ? ' unlocked' : ''}`);
+    audit(ctx, 'user.updated', `#${u.id} role=${role} active=${active} shop=${shopId}${b.unlock ? ' unlocked' : ''}`);
     return { ok: true };
   });
 
@@ -1227,10 +1312,10 @@ export function registerRoutes(app) {
   });
 
   r.add('GET', '/api/admin/bookings', ADMIN, (ctx) => {
-    const s = shop(), now = shopNow(s.tz);
+    const s = ctxShop(ctx), now = shopNow(s.tz);
     const from = ctx.query.get('from') || addDays(now.date, -7), to = ctx.query.get('to') || addDays(now.date, 14);
     if (!isDate(from) || !isDate(to)) throw bad('Dates must look like 2026-01-31.');
-    return { bookings: q(BOOKING_STAFF_SELECT + ' WHERE b.date BETWEEN ? AND ? ORDER BY b.date, b.start_min LIMIT 1000').all(from, to).map(serialBooking) };
+    return { bookings: q(BOOKING_STAFF_SELECT + ' WHERE b.shop_id = ? AND b.date BETWEEN ? AND ? ORDER BY b.date, b.start_min LIMIT 1000').all(s.id, from, to).map(serialBooking) };
   });
 
   r.add('POST', '/api/admin/bookings/:id/cancel', ADMIN, (ctx) => {
@@ -1253,8 +1338,53 @@ export function registerRoutes(app) {
     };
   });
 
-  r.add('GET', '/api/admin/shop', ADMIN, () => ({ shop: shop() }));
-  r.add('PUT', '/api/admin/shop', ADMIN, updateShop);
+  r.add('GET', '/api/admin/shop', ADMIN, (ctx) => ({ shop: ctxShop(ctx) }));
+  r.add('PUT', '/api/admin/shop', ADMIN, (ctx) => updateShop(ctx, ctxShop(ctx).id));
+
+  // ---------- shops: only the admin adds, renames, opens and closes them ----------
+  r.add('GET', '/api/admin/shops', ADMIN, () => ({
+    shops: q(`SELECT s.id, s.slug, s.name, s.active, s.address, s.created_at AS createdAt,
+        (SELECT COUNT(*) FROM barbers b WHERE b.shop_id = s.id AND b.removed = 0) AS barbers,
+        (SELECT COUNT(*) FROM users u WHERE u.shop_id = s.id AND u.role = 'owner' AND u.active = 1) AS owners,
+        (SELECT COUNT(*) FROM bookings b WHERE b.shop_id = s.id AND b.status = 'booked') AS open
+      FROM shops s ORDER BY s.id`).all().map((s) => ({ ...s, active: !!s.active })),
+  }));
+
+  function shopSlug(raw, name, selfId = 0) {
+    const slug = slugify(raw === undefined || raw === '' ? name : raw);
+    if (!/^[a-z0-9][a-z0-9-]{1,39}$/.test(slug)) throw bad('The web address needs 2 to 40 letters, numbers or dashes.');
+    if (/^\d+$/.test(slug)) throw bad('The web address needs at least one letter.');
+    if (q('SELECT 1 FROM shops WHERE slug = ? AND id != ?').get(slug, selfId)) throw conflict('Another shop already uses that web address.');
+    return slug;
+  }
+
+  r.add('POST', '/api/admin/shops', ADMIN, (ctx) => {
+    const name = str(ctx.body.name, 'Shop name', { max: 60 });
+    const slug = shopSlug(ctx.body.slug, name);
+    // A new shop starts with the same hours, clock and rules as the first shop, and an empty menu.
+    const base = shopOf(defaultShopId());
+    const id = Number(q(`INSERT INTO shops (slug, name, open_min, close_min, closed_days, tz, currency, step_min, booking_days, cancel_hours, max_upcoming, remind_days, ref_points)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(slug, name, base.open, base.close, JSON.stringify(base.closedDays), base.tz, base.currency, base.step,
+      base.bookingDays, base.cancelHours, base.maxUpcoming, base.remindDays, base.refPoints).lastInsertRowid);
+    audit(ctx, 'shop.created', `#${id} ${slug}`);
+    return { id, slug };
+  });
+
+  r.add('PATCH', '/api/admin/shops/:id', ADMIN, (ctx) => {
+    const s = shopOf(int(ctx.params.id, 'Shop', { min: 1 }));
+    const name = ctx.body.name !== undefined ? str(ctx.body.name, 'Shop name', { max: 60 }) : s.name;
+    const slug = ctx.body.slug !== undefined ? shopSlug(ctx.body.slug, name, s.id) : s.slug;
+    const active = ctx.body.active !== undefined ? bool(ctx.body.active) : s.active;
+    if (!active && s.active && activeShopIds().length <= 1) throw conflict('Keep at least one shop open.');
+    tx(db, () => {
+      q('UPDATE shops SET name = ?, slug = ?, active = ? WHERE id = ?').run(name, slug, active ? 1 : 0, s.id);
+      if (s.id === 1) q('UPDATE shop SET name = ? WHERE id = 1').run(name);
+    });
+    audit(ctx, 'shop.changed', `#${s.id} ${slug} active=${active}`);
+    events.emit('shop', { shopId: s.id });
+    return { ok: true };
+  });
+
 
   r.add('POST', '/api/admin/backup', ADMIN, (ctx) => {
     rate(ctx, 'backup', 5, 60 * 60_000);

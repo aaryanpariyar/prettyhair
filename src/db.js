@@ -162,6 +162,7 @@ export function openDb(file) {
   db.exec(SCHEMA);
   migrate(db);
   seedShop(db);
+  migrateShops(db);
   if (file !== ':memory:') { try { fs.chmodSync(file, 0o600); } catch { /* not fatal */ } }
   return db;
 }
@@ -266,6 +267,71 @@ function migrate(db) {
     -- One row per message already sent by the scheduler, so nothing is sent twice.
     CREATE TABLE IF NOT EXISTS notify_log (key TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
   `);
+}
+
+// ---------- many shops ----------
+// The original `shop` table can only ever hold one row (id = 1), so shops live in a new `shops` table. Shop 1 is copied
+// from the old row once, and the old row is kept and mirrored so an older release still starts against this database.
+// Every shop-owned table gets shop_id NOT NULL DEFAULT 1: existing rows land in shop 1 with no rewrite, and a row
+// written without a shop (only an older release would do that) also lands in shop 1. New code always sets it.
+// SQLite refuses REFERENCES on an added column that has a non-NULL default, so the app checks the link itself.
+export const SHOP_TABLES = ['barbers', 'services', 'rewards', 'bookings', 'blocks', 'points', 'redemptions', 'promos', 'gift_cards', 'waitlist'];
+
+function migrateShops(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS shops (
+      id           INTEGER PRIMARY KEY,
+      slug         TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      active       INTEGER NOT NULL DEFAULT 1,
+      name         TEXT NOT NULL,
+      tagline      TEXT NOT NULL DEFAULT '',
+      address      TEXT NOT NULL DEFAULT '',
+      phone        TEXT NOT NULL DEFAULT '',
+      email        TEXT NOT NULL DEFAULT '',
+      open_min     INTEGER NOT NULL,
+      close_min    INTEGER NOT NULL,
+      closed_days  TEXT NOT NULL DEFAULT '[]',
+      tz           TEXT NOT NULL DEFAULT 'Asia/Kathmandu',
+      currency     TEXT NOT NULL DEFAULT 'Rs',
+      step_min     INTEGER NOT NULL DEFAULT 30,
+      booking_days INTEGER NOT NULL DEFAULT 21,
+      cancel_hours INTEGER NOT NULL DEFAULT 1,
+      max_upcoming INTEGER NOT NULL DEFAULT 3,
+      notice       TEXT NOT NULL DEFAULT '',
+      paused       INTEGER NOT NULL DEFAULT 0,
+      remind_days  INTEGER NOT NULL DEFAULT 20,
+      ref_points   INTEGER NOT NULL DEFAULT 100,
+      created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    );
+  `);
+  if (!db.prepare('SELECT 1 FROM shops').get()) {
+    const s = db.prepare('SELECT * FROM shop WHERE id = 1').get();
+    db.prepare(`INSERT INTO shops (id, slug, name, tagline, address, phone, email, open_min, close_min, closed_days, tz, currency,
+        step_min, booking_days, cancel_hours, max_upcoming, notice, paused, remind_days, ref_points)
+      VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(slugify(s.name) || 'main', s.name, s.tagline, s.address, s.phone, s.email,
+      s.open_min, s.close_min, s.closed_days, s.tz, s.currency, s.step_min, s.booking_days, s.cancel_hours, s.max_upcoming, s.notice, s.paused, s.remind_days, s.ref_points);
+  }
+  const cols = (t) => new Set(db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name));
+  for (const t of SHOP_TABLES) if (!cols(t).has('shop_id')) db.exec(`ALTER TABLE ${t} ADD COLUMN shop_id INTEGER NOT NULL DEFAULT 1`);
+  // users.shop_id: the shop an owner runs or a barber works at, or the shop a customer signed up through. Admins ignore it.
+  if (!cols('users').has('shop_id')) db.exec('ALTER TABLE users ADD COLUMN shop_id INTEGER NOT NULL DEFAULT 1');
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS users_shop ON users(shop_id, role);
+    CREATE INDEX IF NOT EXISTS barbers_shop ON barbers(shop_id);
+    CREATE INDEX IF NOT EXISTS services_shop ON services(shop_id);
+    CREATE INDEX IF NOT EXISTS rewards_shop ON rewards(shop_id);
+    CREATE INDEX IF NOT EXISTS bookings_shop_day ON bookings(shop_id, date);
+    CREATE INDEX IF NOT EXISTS bookings_shop_status ON bookings(shop_id, status, date);
+    CREATE INDEX IF NOT EXISTS points_shop_customer ON points(shop_id, customer_id);
+    CREATE INDEX IF NOT EXISTS redemptions_shop ON redemptions(shop_id, status);
+    CREATE INDEX IF NOT EXISTS promos_shop ON promos(shop_id);
+    CREATE INDEX IF NOT EXISTS gift_cards_shop ON gift_cards(shop_id);
+    CREATE INDEX IF NOT EXISTS waitlist_shop_day ON waitlist(shop_id, date);
+  `);
+}
+
+export function slugify(s) {
+  return String(s || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
 }
 
 // Runs fn inside one write transaction; any throw rolls everything back.

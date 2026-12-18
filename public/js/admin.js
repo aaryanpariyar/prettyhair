@@ -1,10 +1,14 @@
-import { $, $$, esc, api, setCsrf, toast, fail, openDialog, closeDialog, confirmBox, formData, busy, boot, niceDate, addDays, money, when, plural, hm, initials } from './ui.js';
+import { $, $$, esc, api, setCsrf, setShop, currentShop, toast, fail, openDialog, closeDialog, confirmBox, formData, busy, boot, niceDate, addDays, money, when, plural, hm, initials } from './ui.js';
 import { floatField } from './fx.js';
 import { shopForm, readShopForm } from './shopform.js';
 import { growthView } from './growth.js';
 
 const ROLES = ['admin', 'owner', 'barber', 'customer'];
-let me = null, view = 'overview';
+const STAFF_ROLES = ['owner', 'barber'];
+let me = null, view = 'overview', shops = [];
+// The admin's chosen shop is kept apart from the one a customer last browsed on this device.
+try { setShop(localStorage.getItem('adminShop'), 'adminShop'); } catch { setShop(null, 'adminShop'); }
+const shopName = (id) => shops.find((s) => s.id === id)?.name || `Shop ${id}`;
 const V = () => $('#view');
 const paint = (html) => { V().innerHTML = `<div class="view">${html}</div>`; };
 
@@ -82,7 +86,7 @@ async function listUsers() {
   const b = $('#ubody'); if (!b) return;
   b.innerHTML = users.map((u) => `<tr>
     <td><strong>${esc(u.name)}</strong>${u.id === me.id ? ' <span class="tag teal">you</span>' : ''}</td>
-    <td><span class="role ${u.role}">${u.role}</span></td>
+    <td><span class="role ${u.role}">${u.role}</span>${STAFF_ROLES.includes(u.role) && shops.length > 1 ? `<br><span class="small mute">${esc(u.shop || '')}</span>` : ''}</td>
     <td class="small">${esc(u.email)}<br><span class="mute">${esc(u.phone)}</span></td>
     <td>${!u.active ? '<span class="tag bad">Disabled</span>' : u.locked ? '<span class="tag warn">Locked</span>' : '<span class="tag ok">Active</span>'}${u.mustChange ? ' <span class="tag">Temp password</span>' : ''}</td>
     <td class="small mute">${u.last_login_at ? esc(when(u.last_login_at)) : 'Never'}${u.sessions ? `<br>${plural(u.sessions, 'session')}` : ''}</td>
@@ -92,27 +96,33 @@ async function listUsers() {
 
 async function userDialog(u) {
   const isNew = !u;
-  u ??= { role: 'customer', active: 1, name: '', email: '', phone: '' };
-  const { barbers } = await api('GET', '/api/admin/barbers');
-  const free = barbers.filter((b) => !b.removed && (!b.userId || b.userId === u.id));
+  u ??= { role: 'customer', active: 1, name: '', email: '', phone: '', shopId: Number(currentShop()) || shops[0]?.id };
+  const barberOpts = async (shopId) => {
+    const { barbers } = await api('GET', `/api/admin/barbers?shop=${shopId}`);
+    return `<option value="">Create a new barber profile</option>${barbers.filter((b) => !b.removed && (!b.userId || b.userId === u.id))
+      .map((b) => `<option value="${b.id}" ${b.id === u.barberId ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}`;
+  };
   openDialog(`<form class="stack" id="fUser"><h2>${isNew ? 'Add user' : 'Edit user'}</h2>
     <label class="field">Name<input name="name" required maxlength="60" value="${esc(u.name)}"></label>
     <div class="two"><label class="field">Email<input name="email" type="email" required maxlength="254" value="${esc(u.email)}"></label>
       <label class="field">Phone<input name="phone" type="tel" maxlength="20" value="${esc(u.phone)}"></label></div>
     <label class="field">Role<select name="role">${ROLES.map((r) => `<option ${r === u.role ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
-    <label class="field" id="barberPick">Barber profile<select name="barberId"><option value="">Create a new barber profile</option>${free.map((b) => `<option value="${b.id}" ${b.id === u.barberId ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></label>
+    <label class="field" id="shopField">Shop <span class="hint">owners and barbers only see this shop</span><select name="shopId">${shops.map((s) => `<option value="${s.id}" ${s.id === u.shopId ? 'selected' : ''}>${esc(s.name)}${s.active ? '' : ' (closed)'}</option>`).join('')}</select></label>
+    <label class="field" id="barberPick">Barber profile<select name="barberId">${await barberOpts(u.shopId)}</select></label>
     ${isNew ? `<label class="field">Temporary password <span class="hint">10+ characters, letters and numbers. They must change it on first sign-in.</span><input name="password" type="text" required minlength="10" autocomplete="off"></label>`
       : `<label class="check"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> Account active</label>${u.locked ? '<label class="check"><input type="checkbox" name="unlock" checked> Unlock (clear failed sign-ins)</label>' : ''}`}
     <p class="err" role="alert"></p>
     <div class="row"><button class="btn go">Save</button><button type="button" class="btn ghost" data-close>Cancel</button>
     ${isNew ? '' : `<span class="grow"></span><button type="button" class="btn ghost sm" id="uSignout">Sign out everywhere</button>${u.id !== me.id ? '<button type="button" class="btn danger sm" id="uDel">Delete</button>' : ''}`}</div></form>`);
   const f = $('#fUser'), role = f.elements.role;
-  const sync = () => { $('#barberPick').hidden = role.value !== 'barber'; };
+  const sync = () => { $('#barberPick').hidden = role.value !== 'barber'; $('#shopField').hidden = !STAFF_ROLES.includes(role.value); };
   role.addEventListener('change', sync); sync();
+  f.elements.shopId.addEventListener('change', async (e) => { f.elements.barberId.innerHTML = await barberOpts(Number(e.target.value)).catch(() => '<option value="">Create a new barber profile</option>'); });
   f.addEventListener('submit', (e) => {
     e.preventDefault();
     const d = formData(f);
     if (d.role !== 'barber' || !d.barberId) delete d.barberId; else d.barberId = Number(d.barberId);
+    if (STAFF_ROLES.includes(d.role)) d.shopId = Number(d.shopId); else delete d.shopId;
     busy(f.querySelector('button.go'), async () => {
       if (isNew) await api('POST', '/api/admin/users', d); else await api('PATCH', `/api/admin/users/${u.id}`, d);
       closeDialog(); toast('Saved.'); await listUsers();
@@ -374,6 +384,56 @@ VIEWS.growth = async () => {
   await growthView({ base: '/api/admin', paint, onError: handle, root: V(), currency: deskShop.currency });
 };
 
+// ---------- shops: add, rename, open and close ----------
+VIEWS.shops = async () => {
+  ({ shops } = await api('GET', '/api/admin/shops'));
+  renderPicker();
+  const sel = Number(currentShop()) || shops[0]?.id;
+  paint(`<div class="h-row"><h1>Shops</h1><button class="btn go" data-act="newShop">Add shop</button></div>
+    <p class="mute">Each shop has its own barbers, menu, bookings, points and money. Owners and barbers only ever see their own shop. Pick the shop you are working on at the top of the menu.</p>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Shop</th><th>Web address</th><th>Status</th><th>Owners</th><th>Barbers</th><th>Open bookings</th><th></th></tr></thead><tbody>
+    ${shops.map((s) => `<tr><td><strong>${esc(s.name)}</strong>${s.id === sel ? ' <span class="tag teal">selected</span>' : ''}<br><span class="small mute">${esc(s.address || '')}</span></td>
+      <td class="small"><code>/?shop=${esc(s.slug)}</code></td><td>${s.active ? '<span class="tag ok">Open</span>' : '<span class="tag">Closed</span>'}</td>
+      <td class="num">${s.owners}</td><td class="num">${s.barbers}</td><td class="num">${s.open}</td>
+      <td><div class="acts">${s.id === sel ? '' : `<button class="btn ghost sm" data-act="pickShop" data-id="${s.id}">Work on this shop</button>`}<button class="btn ghost sm" data-act="editShop" data-id="${s.id}">Edit</button></div></td></tr>`).join('')
+      || '<tr><td colspan="7" class="mute center">No shops yet.</td></tr>'}</tbody></table></div>`);
+};
+function shopDialog(s) {
+  const isNew = !s;
+  openDialog(`<form class="stack" id="fShops"><h2>${isNew ? 'Add a shop' : 'Edit shop'}</h2>
+    <label class="field">Name<input name="name" required maxlength="60" value="${esc(s?.name || '')}"></label>
+    <label class="field">Web address <span class="hint">letters, numbers and dashes; customers use /?shop=this. Leave empty to make one from the name.</span><input name="slug" maxlength="40" pattern="[a-z0-9-]*" value="${esc(s?.slug || '')}"></label>
+    ${isNew ? '<p class="small mute">It starts with the same hours and rules as your first shop and an empty menu. Add its barbers, menu and owner next.</p>'
+      : `<label class="check"><input type="checkbox" name="active" ${s.active ? 'checked' : ''}> Open: shown to customers and taking bookings</label>`}
+    <p class="err" role="alert"></p>
+    <div class="row"><button class="btn go">Save</button><button type="button" class="btn ghost" data-close>Cancel</button></div></form>`);
+  const f = $('#fShops');
+  f.addEventListener('submit', (e) => {
+    e.preventDefault();
+    busy(f.querySelector('button.go'), async () => {
+      const d = formData(f);
+      if (isNew) { const r = await api('POST', '/api/admin/shops', d); setShop(r.id, 'adminShop'); deskShop = null; deskDate = null; }
+      else await api('PATCH', `/api/admin/shops/${s.id}`, d);
+      closeDialog(); toast(isNew ? 'Shop added. You are now working on it.' : 'Saved.'); await VIEWS.shops();
+    }).catch((x) => { f.querySelector('.err').textContent = x.message; });
+  });
+}
+function renderPicker() {
+  const sel = Number(currentShop()) || shops[0]?.id;
+  let box = $('#side .shop-pick');
+  if (shops.length < 2) { box?.remove(); return; }
+  if (!box) {
+    $('#side .brand').insertAdjacentHTML('afterend', '<label class="shop-pick"><span class="sr">Shop you are working on</span><select class="input" id="adminShop"></select></label>');
+    box = $('#side .shop-pick');
+    $('#adminShop').addEventListener('change', (e) => pickShop(Number(e.target.value)));
+  }
+  $('#adminShop').innerHTML = shops.map((s) => `<option value="${s.id}" ${s.id === sel ? 'selected' : ''}>${esc(s.name)}${s.active ? '' : ' (closed)'}</option>`).join('');
+}
+function pickShop(id) {
+  setShop(id, 'adminShop'); deskShop = null; deskDate = null;
+  renderPicker(); toast(`Working on ${shopName(id)}.`); go(view);
+}
+
 // ---------- shop ----------
 VIEWS.shop = async () => {
   const { shop } = await api('GET', '/api/admin/shop');
@@ -418,6 +478,9 @@ V().addEventListener('click', async (e) => {
       case 'editBarber': barberDialog(barberList.find((b) => b.id === id)); break;
       case 'removeBarber': removeBarberDialog(barberList.find((b) => b.id === id)); break;
       case 'restoreBarber': await api('POST', `/api/admin/barbers/${id}/restore`); toast('Restored as “On leave”. Edit them to start taking bookings again.'); await VIEWS.barbers(); break;
+      case 'newShop': shopDialog(null); break;
+      case 'editShop': shopDialog(shops.find((s) => s.id === id)); break;
+      case 'pickShop': pickShop(id); break;
       case 'newUser': await userDialog(null); break;
       case 'editUser': await userDialog(u); break;
       case 'pwUser': pwDialog(u); break;
@@ -456,6 +519,10 @@ function forcePw() {
   me = r.user; setCsrf(r.csrf);
   $('#lock').hidden = true; $('#panel').hidden = false;
   $('#adminWho').textContent = me.email;
+  ({ shops } = await api('GET', '/api/admin/shops').catch(() => ({ shops: [] })));
+  // Forget a remembered shop that no longer exists, then show the picker.
+  if (!shops.some((s) => s.id === Number(currentShop()))) setShop(shops[0]?.id ?? null, 'adminShop');
+  renderPicker();
   $('#logout').addEventListener('click', async () => { try { await api('POST', '/api/admin/logout'); } finally { location.reload(); } });
   go(location.hash.slice(1) || 'overview');
   addEventListener('hashchange', () => { const v = location.hash.slice(1); if (v && v !== view) go(v); });

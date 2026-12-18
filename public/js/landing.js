@@ -218,6 +218,14 @@ function live() {
   es.addEventListener('shop', () => load(false));
 }
 
+// With more than one shop, visitors pick which one they are looking at. The choice carries over to booking.
+async function shopPicker() {
+  const { shops } = await api('GET', '/api/public/shops').catch(() => ({ shops: [] }));
+  if (shops.length < 2 || $('#shopPick')) return;
+  $('.nav-in .brand').insertAdjacentHTML('afterend', `<label class="shop-pick"><span class="sr">Shop</span><select class="input" id="shopPick">${shops.map((s) => `<option value="${esc(s.slug)}" ${s.slug === data.shop.slug ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>`);
+  $('#shopPick').addEventListener('change', (e) => location.replace(`/?shop=${encodeURIComponent(e.target.value)}`));
+}
+
 async function signedIn() {
   try { const { user } = await api('GET', '/api/auth/me'); if (user) { const a = $('#signin'); a.textContent = 'My account'; a.href = '/app'; } } catch { /* signed out */ }
 }
@@ -225,6 +233,7 @@ async function signedIn() {
 async function load(first = true) {
   try { data = await api('GET', '/api/public/shop'); } catch { $('#liveText').textContent = 'Could not reach the shop just now'; return; }
   fillShop(); services(); barbers(); offers();
+  if (first && data.shopCount > 1) shopPicker();
   if (first) calculator();
   reveal(); tilt(); magnetic();
   availability();

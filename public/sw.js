@@ -1,6 +1,6 @@
 // Service worker: makes the site installable and lets the app open offline.
 // It never caches /api (personal data, live slots) or the admin panel.
-const CACHE = 'iris-v3';
+const CACHE = 'iris-v4';
 const SHELL = [
   '/', '/app', '/login', '/offline.html', '/manifest.webmanifest',
   '/css/base.css', '/css/site.css', '/css/app.css',

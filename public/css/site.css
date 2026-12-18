@@ -174,3 +174,9 @@ input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 
 .gift-promo b { font: 800 clamp(44px, 6vw, 72px)/.95 var(--display); color: var(--gold); }
 .gift-promo .small { letter-spacing: .22em; text-transform: uppercase; font-weight: 700; }
 .gift-out b { font: 800 34px/1 var(--display); color: var(--gold); }
+
+/* Shop picker when there is more than one shop: its own slim row under the header, so it never crowds the buttons. */
+.nav-in:has(.shop-pick) { flex-wrap: wrap; row-gap: 6px; min-height: 0; padding-top: 14px; }
+.nav-in .shop-pick { order: 3; flex: 1 1 100%; padding-bottom: 10px; }
+.nav-in .shop-pick select.input { width: auto; max-width: 280px; min-height: 36px; padding: 4px 30px 4px 10px; font-size: 14px; }
+@media (max-width: 860px) { .nav-in .shop-pick select.input { width: 100%; max-width: none; } }

@@ -7,10 +7,26 @@ export const finePointer = matchMedia('(hover: hover) and (pointer: fine)').matc
 
 let csrf = null;
 export const setCsrf = (t) => { csrf = t; };
+
+// Which shop this page is about. ?shop=<web address> in the link wins and is remembered on this device.
+// It only picks what to show: the server decides what each person may see, and pins owners and barbers to their own shop.
+let shopKey = 'shop', shopSel = null;
+try {
+  const p = new URLSearchParams(location.search).get('shop');
+  if (p && /^[\w-]{1,40}$/.test(p)) localStorage.setItem('shop', p);
+  shopSel = localStorage.getItem('shop');
+} catch { /* storage blocked */ }
+export function setShop(v, key = shopKey) {
+  shopKey = key; shopSel = v ? String(v) : null;
+  try { if (shopSel) localStorage.setItem(key, shopSel); else localStorage.removeItem(key); } catch { /* storage blocked */ }
+}
+export const currentShop = () => shopSel;
+
 export async function api(method, url, body) {
   const opt = { method, headers: { Accept: 'application/json' }, credentials: 'same-origin' };
   if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
   if (method !== 'GET' && csrf) opt.headers['X-CSRF-Token'] = csrf;
+  if (shopSel) opt.headers['X-Shop'] = shopSel;
   let r;
   try { r = await fetch(url, opt); } catch { throw Object.assign(new Error('You seem to be offline. Check your connection.'), { status: 0 }); }
   let data = {};

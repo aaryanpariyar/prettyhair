@@ -50,6 +50,16 @@ The panel then opens at `https://admin.yourshop.com/`. On the public site `/admi
 
 Locked out of admin? On the server, run `npm run create-admin -- you@example.com`.
 
+## Several shops
+
+One install can run several barbershops. Each shop has its own barbers, menu, rewards, bookings, loyalty points, deals, gift cards and money report.
+
+- **Admin → Shops** adds a shop, renames it, sets its web address (for example `lakeside`) or closes it. The picker at the top of the admin menu chooses which shop the other admin screens work on.
+- **Owners and barbers** belong to one shop, chosen when the admin creates their login (Users → Add user). The server only ever shows them their own shop, whatever the page asks for.
+- **Customers** have one account for every shop. They reach a shop through `https://yoursite/?shop=lakeside` (or the picker that appears on the site and in the app once there are two open shops). Points earned at a shop are spent at that shop.
+
+Upgrading an existing single-shop install needs no steps. On first start the existing shop becomes shop 1 and every existing row is assigned to it. The old `shop` table is kept and stays in step with shop 1, so the previous release can still run against the same database if you roll back. That holds only while there is just one shop: the previous release knows nothing about shops and would show a second shop's barbers, menu and bookings as if they were shop 1's. Once you add a second shop, roll back by restoring a backup instead.
+
 ## Install on phones (iOS and Android)
 
 The site is an installable web app (PWA), so no app store is needed. Visitors tap **Get the app** on the website, the login page or the app header.
