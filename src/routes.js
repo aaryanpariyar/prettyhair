@@ -604,6 +604,38 @@ export function registerRoutes(app) {
     return { ok: true };
   });
 
+  // ---------- the booking funnel: where visits come from and where they stop ----------
+  // A tag from a link (utm_source=Instagram, ?qr=window) becomes a short, safe lowercase word, or nothing.
+  const tag = (v) => { const t = String(v ?? '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40); return t || null; };
+  const SOCIAL = /(^|\.)(facebook|fb|instagram|ig|tiktok|whatsapp|wa|twitter|x|t|youtube|linkedin|snapchat|messenger|viber)(\.|$)/;
+  const SEARCH = /(^|\.)(google|bing|duckduckgo|yahoo|baidu|yandex|ecosia)\./;
+  // Where a visit came from, from the link it arrived on: ?qr=..., utm_* tags, or the site that sent it.
+  function via(v = {}) {
+    if (typeof v !== 'object' || !v) v = {};
+    const source = tag(v.source), medium = tag(v.medium), campaign = tag(v.campaign);
+    const ref = tag(String(v.ref ?? '').replace(/^www\./, ''));
+    let channel = 'direct';
+    if (medium === 'qr' || source === 'qr') channel = 'qr';
+    else if (source) channel = SOCIAL.test(source) || ['social', 'paid_social', 'paid-social'].includes(medium) ? 'social' : 'campaign';
+    else if (ref) channel = SEARCH.test(ref + '.') ? 'search' : SOCIAL.test(ref) ? 'social' : 'referral';
+    return { channel, source: source || ref, medium, campaign };
+  }
+  const track = (shopId, name, v, visit = null) =>
+    q('INSERT OR IGNORE INTO events (shop_id, name, visit, channel, source, medium, campaign) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(shopId, name, visit, v.channel, v.source, v.medium, v.campaign);
+  const BROWSER_EVENTS = ['shop_viewed', 'service_selected', 'time_selected'];
+
+  // Steps the browser reports. Confirmed and completed bookings are recorded by the server itself.
+  r.add('POST', '/api/public/events', (ctx) => {
+    rate(ctx, 'event', 300, 60 * 60_000);
+    const name = ctx.body.name;
+    if (!BROWSER_EVENTS.includes(name)) throw bad('Unknown event.');
+    const visit = String(ctx.body.visit ?? '');
+    if (!/^[A-Za-z0-9-]{16,40}$/.test(visit)) throw bad('Bad visit id.');
+    track(ctxShop(ctx).id, name, via(ctx.body.via), visit);
+    return { ok: true };
+  });
+
   r.add('POST', '/api/bookings', CUSTOMER, (ctx) => {
     rate(ctx, 'book', 20, 60 * 60_000);
     // The barber decides the shop. The service must be on that same shop's menu.
@@ -614,7 +646,7 @@ export function registerRoutes(app) {
     const date = ctx.body.date;
     const start = checkTime(s, date, ctx.body.start, svc.mins);
     const note = str(ctx.body.note, 'Note', { max: 200, required: false });
-    const now = shopNow(s.tz);
+    const now = shopNow(s.tz), from = via(ctx.body.via);
     const upcoming = q("SELECT COUNT(*) AS n FROM bookings WHERE customer_id = ? AND shop_id = ? AND status = 'booked' AND (date > ? OR (date = ? AND start_min > ?))")
       .get(ctx.user.id, s.id, now.date, now.date, now.min).n;
     if (upcoming >= s.maxUpcoming) throw conflict(`You already have ${upcoming} upcoming bookings. Cancel one to book another.`);
@@ -628,6 +660,8 @@ export function registerRoutes(app) {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', 'unpaid')`).run(ref, ctx.user.id, barber.id, svc.id, svc.name, date, start, svc.mins, pr.price, svc.points, note, pr.list, pr.discount, pr.promoId, pr.label, s.id).lastInsertRowid);
       claimSlots(barber.id, date, stepsOf(s, start, svc.mins), { booking: bid });
       q('DELETE FROM waitlist WHERE customer_id = ? AND date = ? AND shop_id = ?').run(ctx.user.id, date, s.id);
+      q('UPDATE bookings SET channel = ?, campaign = ? WHERE id = ?').run(from.channel, from.campaign, bid);
+      track(s.id, 'booking_confirmed', from);
       return bid;
     });
     slotsChanged(barber.id, date);
@@ -724,6 +758,7 @@ export function registerRoutes(app) {
           .run(b.customer_id, b.points, b.service, b.id, ctx.user.id, b.shop_id);
       }
       if (status === 'noshow') q('DELETE FROM slots WHERE booking_id = ?').run(b.id);
+      if (status === 'completed' && b.source === 'online') track(b.shop_id, 'booking_completed', { channel: b.channel || 'direct', source: null, medium: null, campaign: b.campaign });
       return status === 'completed' ? payReferral(b.customer_id, ctx.user.id, b.shop_id) : null;
     });
     if (status === 'noshow') freed(b.barber_id, b.date);
@@ -841,7 +876,7 @@ export function registerRoutes(app) {
   // shop's calendar here, so a payment at 00:05 Kathmandu time on the 1st counts on the 1st.
   function ledger(s, from, to) {
     const [a, z] = utcRange(from, to, s.tz);
-    return q(`SELECT p.kind, p.amount, p.method, p.note, p.created_at, p.booking_id, b.ref, b.source, b.barber_id, br.name AS barber, b.service, b.customer_id, u.name AS customer, b.promo_id, pu.name AS taken_by
+    return q(`SELECT p.kind, p.amount, p.method, p.note, p.created_at, p.booking_id, b.ref, b.source, b.channel, b.campaign, b.barber_id, br.name AS barber, b.service, b.customer_id, u.name AS customer, b.promo_id, pu.name AS taken_by
         FROM payments p JOIN bookings b ON b.id = p.booking_id JOIN barbers br ON br.id = b.barber_id JOIN users u ON u.id = b.customer_id
         LEFT JOIN users pu ON pu.id = p.created_by
         WHERE p.shop_id = ? AND p.created_at >= ? AND p.created_at < ? ORDER BY p.id`).all(s.id, a, z)
@@ -964,6 +999,73 @@ export function registerRoutes(app) {
       'Content-Disposition': `attachment; filename="${s.slug}-${type}-${p.from}-to-${p.to}.csv"`,
     });
     ctx.res.end(csv);
+  });
+
+  // ---------- booking funnel ----------
+  // Visits are counted once per step (a visit is one browser tab session). Bookings and completions come from the
+  // bookings themselves: online bookings made in the period, and how many of those have been completed so far.
+  function funnel(s, from, to) {
+    const [a, z] = utcRange(from, to, s.tz);
+    const visits = (name) => q('SELECT COUNT(DISTINCT visit) AS n FROM events WHERE shop_id = ? AND name = ? AND created_at >= ? AND created_at < ?').get(s.id, name, a, z).n;
+    const b = q(`SELECT COUNT(*) AS booked, COALESCE(SUM(status = 'completed'), 0) AS completed FROM bookings
+      WHERE shop_id = ? AND source = 'online' AND created_at >= ? AND created_at < ?`).get(s.id, a, z);
+    return { viewed: visits('shop_viewed'), service: visits('service_selected'), time: visits('time_selected'), booked: b.booked, completed: b.completed };
+  }
+  shared('GET', '/api/owner/funnel', OWNER, '/api/admin/funnel', (ctx) => {
+    const s = ctxShop(ctx), p = periodOf(ctx, s), [a, z] = utcRange(p.from, p.to, s.tz);
+    // Per channel and per campaign: visits in, bookings made, completed, and money taken in the period for those bookings.
+    const rows = new Map();
+    const row = (channel, campaign) => {
+      const k = `${channel}|${campaign ?? ''}`;
+      if (!rows.has(k)) rows.set(k, { channel, campaign: campaign ?? null, visits: 0, booked: 0, completed: 0, revenue: 0 });
+      return rows.get(k);
+    };
+    for (const x of q(`SELECT channel, campaign, COUNT(DISTINCT visit) AS n FROM events WHERE shop_id = ? AND name = 'shop_viewed' AND created_at >= ? AND created_at < ? GROUP BY 1, 2`).all(s.id, a, z))
+      row(x.channel, x.campaign).visits = x.n;
+    for (const x of q(`SELECT COALESCE(channel, 'unknown') AS channel, campaign, COUNT(*) AS n, COALESCE(SUM(status = 'completed'), 0) AS done FROM bookings
+        WHERE shop_id = ? AND source = 'online' AND created_at >= ? AND created_at < ? GROUP BY 1, 2`).all(s.id, a, z)) { const r0 = row(x.channel, x.campaign); r0.booked = x.n; r0.completed = x.done; }
+    for (const p0 of ledger(s, p.from, p.to)) if (p0.source === 'online') row(p0.channel || 'unknown', p0.campaign).revenue += p0.net;
+    const labels = new Map(q('SELECT code, label FROM qr_links WHERE shop_id = ?').all(s.id).map((x) => [x.code, x.label]));
+    const all = [...rows.values()].map((x) => ({ ...x, label: x.channel === 'qr' ? labels.get(x.campaign) || x.campaign : x.campaign }));
+    const byChannel = new Map();
+    for (const x of all) {
+      const c = byChannel.get(x.channel) || { channel: x.channel, visits: 0, booked: 0, completed: 0, revenue: 0 };
+      for (const k of ['visits', 'booked', 'completed', 'revenue']) c[k] += x[k];
+      byChannel.set(x.channel, c);
+    }
+    return {
+      period: p, currency: s.currency, now: funnel(s, p.from, p.to), before: funnel(s, p.prevFrom, p.prevTo),
+      channels: [...byChannel.values()].sort((x, y) => y.visits - x.visits || y.booked - x.booked),
+      campaigns: all.filter((x) => x.campaign).sort((x, y) => y.visits - x.visits || y.booked - x.booked),
+    };
+  });
+
+  // Named QR codes for posters, cards and flyers. The page draws the code; scans show up as their own row in the funnel.
+  const publicBase = () => (app.config.origin ? `https://${app.config.origin}` : null);
+  const qrRow = (x, s) => ({ id: x.id, label: x.label, code: x.code, active: !!x.active, createdAt: x.created_at, path: `/?shop=${encodeURIComponent(s.slug)}&qr=${encodeURIComponent(x.code)}` });
+  shared('GET', '/api/owner/qr', OWNER, '/api/admin/qr', (ctx) => {
+    const s = ctxShop(ctx);
+    return { base: publicBase(), links: q('SELECT * FROM qr_links WHERE shop_id = ? ORDER BY active DESC, id DESC').all(s.id).map((x) => qrRow(x, s)) };
+  });
+  shared('POST', '/api/owner/qr', OWNER, '/api/admin/qr', (ctx) => {
+    const s = ctxShop(ctx);
+    const label = str(ctx.body.label, 'Name', { max: 60 });
+    if (q('SELECT COUNT(*) AS n FROM qr_links WHERE shop_id = ?').get(s.id).n >= 100) throw conflict('You already have 100 QR codes. Turn some off or reuse one.');
+    const base = tag(ctx.body.code) || tag(slugify(label)) || 'qr';
+    let code = base.slice(0, 30);
+    for (let i = 2; q('SELECT 1 FROM qr_links WHERE shop_id = ? AND code = ?').get(s.id, code); i++) code = `${base.slice(0, 26)}-${i}`;
+    const id = Number(q('INSERT INTO qr_links (shop_id, label, code) VALUES (?, ?, ?)').run(s.id, label, code).lastInsertRowid);
+    audit(ctx, 'qr.created', `${s.slug} ${code}`);
+    return { link: qrRow(q('SELECT * FROM qr_links WHERE id = ?').get(id), s), base: publicBase() };
+  });
+  shared('PATCH', '/api/owner/qr/:id', OWNER, '/api/admin/qr/:id', (ctx) => {
+    const s = ctxShop(ctx);
+    const x = q('SELECT * FROM qr_links WHERE id = ? AND shop_id = ?').get(int(ctx.params.id, 'QR code', { min: 1 }), s.id);
+    if (!x) throw notFound('QR code not found.');
+    const label = ctx.body.label !== undefined ? str(ctx.body.label, 'Name', { max: 60 }) : x.label;
+    const active = ctx.body.active !== undefined ? (bool(ctx.body.active) ? 1 : 0) : x.active;
+    q('UPDATE qr_links SET label = ?, active = ? WHERE id = ?').run(label, active, x.id);
+    return { link: qrRow(q('SELECT * FROM qr_links WHERE id = ?').get(x.id), s) };
   });
 
   // ---------- what shops pay for the app: the platform's own books, never mixed into a shop's revenue ----------

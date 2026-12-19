@@ -1,6 +1,7 @@
 import { $, $$, api, boot, formData } from './ui.js';
 import { floatField } from './fx.js';
 import { setupInstall } from './install.js';
+import './track.js'; // keeps where the visit came from (QR code, campaign) through sign-in
 
 const params = new URLSearchParams(location.search);
 // Only same-site paths are allowed as a redirect target.

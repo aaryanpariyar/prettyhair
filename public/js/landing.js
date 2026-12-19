@@ -1,6 +1,7 @@
 import { $, $$, esc, api, boot, tilt, magnetic, reveal, reduced, finePointer, money, hm, ampm, niceDate, addDays, comb } from './ui.js';
 import { floatField } from './fx.js';
 import { setupInstall, standalone } from './install.js';
+import { track } from './track.js';
 
 const ICONS = {
   cut: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="6" cy="18" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8 16 17 3M16 16 7 3"/></svg>',
@@ -232,6 +233,7 @@ async function signedIn() {
 
 async function load(first = true) {
   try { data = await api('GET', '/api/public/shop'); } catch { $('#liveText').textContent = 'Could not reach the shop just now'; return; }
+  track('shop_viewed');
   fillShop(); services(); barbers(); offers();
   if (first && data.shopCount > 1) shopPicker();
   if (first) calculator();

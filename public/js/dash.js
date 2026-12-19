@@ -1,7 +1,10 @@
 // Revenue dashboard: pick a period, see it against the one before, break it down, download it.
 // Used inside Growth by the owner's app and the admin panel. Every number is worked out on the server.
-import { $, $$, esc, api, money, plural, currentShop, toast } from './ui.js';
+import { $, $$, esc, api, money, plural, currentShop, toast, openDialog, closeDialog, busy, when } from './ui.js';
 import { METHOD_NAME } from './pay.js';
+import { qrMatrix, qrSvg } from './qr.js';
+
+const CHANNEL_NAME = { direct: 'Direct or typed in', qr: 'QR codes', campaign: 'Campaign links', social: 'Social media', search: 'Search engines', referral: 'Other websites', unknown: 'Not recorded (older bookings)' };
 
 const RANGES = [['today', 'Today'], ['7d', '7 days'], ['30d', '30 days'], ['month', 'This month'], ['custom', 'Pick dates']];
 const SOURCE_NAME = { online: 'Online booking', walk_in: 'Walk-in', phone: 'Phone', staff: 'Added by staff', unknown: 'Not recorded (older bookings)' };
@@ -40,9 +43,9 @@ export async function dashboard(c, head) {
       <label class="field">To<input type="date" name="to" value="${esc(to)}" required></label><button class="btn go sm">Show</button></form>`;
   if (range === 'custom' && !(from && to)) return ctx.paint(`${head}${filters}<p class="mute">Pick a start and end day (up to a year).</p>`);
   ctx.paint(`${head}${filters}<div class="dash-loading" aria-busy="true"><div class="figs">${'<div class="fig skel"><b>&nbsp;</b><span>&nbsp;</span></div>'.repeat(6)}</div></div>`);
-  let r, shops = null;
+  let r, shops = null, f;
   try {
-    [r, shops] = await Promise.all([api('GET', `${ctx.base}/analytics?${query()}`), ctx.admin ? api('GET', `/api/admin/analytics/shops?${query()}`) : null]);
+    [r, f, shops] = await Promise.all([api('GET', `${ctx.base}/analytics?${query()}`), api('GET', `${ctx.base}/funnel?${query()}`), ctx.admin ? api('GET', `/api/admin/analytics/shops?${query()}`) : null]);
   } catch (e) {
     return ctx.paint(`${head}${filters}<div class="empty" role="alert"><p>Could not load the numbers: ${esc(e.message)}</p><button class="btn ghost sm" data-d="retry">Try again</button></div>`);
   }
@@ -87,6 +90,7 @@ export async function dashboard(c, head) {
       <div class="stack"><h2>By payment method</h2>${table(r.methods, [['Method', (x) => esc(METHOD_NAME[x.key] || x.key)], ['Revenue', (x) => $m(x.revenue), 'num']], 'No payments recorded in this period.')}</div>
       <div class="stack"><h2>By where the booking came from</h2>${table(r.sources, [['Source', (x) => esc(SOURCE_NAME[x.key] || x.key)], ['Completed', (x) => x.completed, 'num'], ['Revenue', (x) => $m(x.revenue), 'num']], 'Nothing in this period.')}</div>
     </div>`}
+    ${funnelView(f)}
     ${shops ? `<div class="stack section"><h2>All shops, same period</h2><p class="small mute">Each shop on its own calendar. Money the shops pay you for the app is under Billing, not here.</p>
       ${table(shops.shops, [
         ['Shop', (x) => `<strong>${esc(x.name)}</strong>${x.active ? '' : ' <span class="tag">Closed</span>'}`],
@@ -95,7 +99,10 @@ export async function dashboard(c, head) {
         ['Repeat', (x) => pc(x.repeatRate), 'num'], ['Cancelled', (x) => pc(x.cancelRate), 'num'], ['No-show', (x) => pc(x.noshowRate), 'num'],
         ['Expected', (x) => esc(money(x.expected, x.currency)), 'num'],
       ], 'No shops yet.')}</div>` : ''}`);
-  requestAnimationFrame(() => $$('.bars i', ctx.root).forEach((i) => { i.style.height = Math.max(2, Number(i.dataset.h) * 1.3) + 'px'; }));
+  requestAnimationFrame(() => {
+    $$('.bars i', ctx.root).forEach((i) => { i.style.height = Math.max(2, Number(i.dataset.h) * 1.3) + 'px'; });
+    $$('.funnel i[data-w]', ctx.root).forEach((i) => { i.style.width = i.dataset.w + '%'; });
+  });
 }
 
 const again = () => ctx.rerender().catch(ctx.onError);
@@ -116,6 +123,7 @@ async function onClick(e) {
       }
       return again();
     case 'retry': return again();
+    case 'qr': return qrDialog().catch(ctx.onError);
     case 'csv': {
       t.disabled = true;
       try {
@@ -137,4 +145,83 @@ function onSubmit(e) {
   if (f.from.value > f.to.value) return toast('The start day must be on or before the end day.', true);
   from = f.from.value; to = f.to.value; range = 'custom';
   again();
+}
+
+// ---------- booking funnel ----------
+function funnelView(f) {
+  const n = f.now, b = f.before;
+  const steps = [['Saw the shop', n.viewed, 'visits'], ['Picked a service', n.service, 'visits'], ['Picked a time', n.time, 'visits'], ['Booked online', n.booked, 'bookings'], ['Completed', n.completed, 'so far']];
+  const top = Math.max(1, ...steps.map((s) => s[1]));
+  const conv = (x) => (x.viewed ? Math.round((x.booked / x.viewed) * 1000) / 10 : null);
+  const conversion = (x) => (x.visits ? `${Math.round((x.booked / x.visits) * 1000) / 10}%` : '–');
+  const lost = (i) => {
+    if (!i) return '';
+    const prev = steps[i - 1][1], cur = steps[i][1];
+    return prev > cur ? `<span class="small mute">${Math.round(((prev - cur) / prev) * 100)}% stopped here</span>` : '';
+  };
+  const noData = !n.viewed && !n.booked;
+  return `<div class="h-row section"><div><h2>Booking funnel</h2><p class="small mute">How online visitors get from the shop page to a finished visit. A visit is one browser tab; nothing personal is recorded, and browsers that ask not to be tracked are not counted.</p></div>
+      <button class="btn ghost sm" data-d="qr">QR codes for posters</button></div>
+    ${noData ? '<div class="empty"><p>No online visits counted in this period yet.</p><p class="small">Counting starts with this update. Share your booking link or put up a QR code.</p></div>' : `
+    <div class="grid2">
+      <div class="card stack funnel">
+        ${steps.map(([label, v, unit], i) => `<div class="step"><span>${label}</span><div class="track"><i data-w="${Math.max(1, (v / top) * 100)}"></i></div><b class="num">${v}</b><span class="small mute">${unit}</span>${lost(i)}</div>`).join('')}
+        <p class="small mute">${conv(n) == null ? '' : `<b>${conv(n)}%</b> of visits ended in a booking`}${conv(n) != null && conv(b) != null ? ` ${change(conv(n), conv(b), { points: true })}` : ''}. Bookings are online bookings made in this period; completed counts those finished so far.</p>
+      </div>
+      <div class="stack"><h3>Where visits come from</h3>${table(f.channels, [
+        ['Channel', (x) => esc(CHANNEL_NAME[x.channel] || x.channel)], ['Visits', (x) => x.visits, 'num'], ['Booked', (x) => x.booked, 'num'],
+        ['Converts', (x) => conversion(x), 'num'], ['Completed', (x) => x.completed, 'num'], ['Revenue', (x) => $m(x.revenue), 'num'],
+      ], 'Nothing yet.')}</div>
+    </div>`}
+    ${f.campaigns.length ? `<div class="stack section"><h3>Campaigns and QR codes</h3>${table(f.campaigns, [
+      ['Name', (x) => `<strong>${esc(x.label)}</strong>`], ['Channel', (x) => esc(CHANNEL_NAME[x.channel] || x.channel)], ['Visits', (x) => x.visits, 'num'],
+      ['Booked', (x) => x.booked, 'num'], ['Completed', (x) => x.completed, 'num'], ['Revenue', (x) => $m(x.revenue), 'num'],
+    ], '')}</div>` : ''}`;
+}
+
+// ---------- QR codes: make one per poster or card, see which ones bring bookings ----------
+let qrBase = location.origin;
+const qrUrl = (x) => qrBase + x.path;
+async function qrDialog() {
+  const { links, base } = await api('GET', `${ctx.base}/qr`);
+  qrBase = base || location.origin;
+  openDialog(`<div class="in qr-dlg"><h2>QR codes</h2>
+    <p class="mute small">Make one code per place you put it (window poster, business card, Instagram bio) to see which brings bookings. Scans open your booking page and show up under Campaigns and QR codes.</p>
+    <form class="row qr-new" id="fQr"><label class="field grow">Where it goes<input name="label" maxlength="60" required placeholder="Window poster"></label><button class="btn go">Make code</button></form>
+    <p class="err" role="alert"></p>
+    <div class="stack">${links.length ? links.map((x) => `<div class="item qr-item ${x.active ? '' : 'off'}">
+      <div class="qr-img" aria-hidden="true">${qrSvg(qrUrl(x), { px: 3 })}</div>
+      <div class="grow"><strong>${esc(x.label)}</strong>${x.active ? '' : ' <span class="tag">Off</span>'}<br><span class="small mute qr-url">${esc(qrUrl(x))}</span><br><span class="small mute">Made ${esc(when(x.createdAt))}</span></div>
+      <div class="acts"><button class="btn ghost sm" data-d="qrpng" data-id="${x.id}">Download PNG</button><button class="btn ghost sm" data-d="qrsvg" data-id="${x.id}">SVG</button>
+        <button class="btn ghost sm" data-d="qrtoggle" data-id="${x.id}">${x.active ? 'Turn off' : 'Turn on'}</button></div></div>`).join('') : '<p class="mute">No QR codes yet.</p>'}</div>
+    <div class="row"><button type="button" class="btn ghost" data-close>Close</button></div></div>`);
+  const dlg = $('.qr-dlg'), form = $('#fQr');
+  dlg.addEventListener('click', async (e) => {
+    const t = e.target.closest('[data-d]'); if (!t) return;
+    const x = links.find((l) => l.id === Number(t.dataset.id));
+    try {
+      if (t.dataset.d === 'qrsvg') save(new Blob([qrSvg(qrUrl(x), { px: 16 })], { type: 'image/svg+xml' }), `qr-${x.code}.svg`);
+      if (t.dataset.d === 'qrpng') save(await qrPng(qrUrl(x), x.label), `qr-${x.code}.png`);
+      if (t.dataset.d === 'qrtoggle') { await api('PATCH', `${ctx.base}/qr/${x.id}`, { active: !x.active }); await qrDialog(); }
+    } catch (err) { dlg.querySelector('.err').textContent = err.message; }
+  });
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    busy(form.querySelector('button'), async () => { await api('POST', `${ctx.base}/qr`, { label: form.elements.label.value }); await qrDialog(); })
+      .catch((err) => { dlg.querySelector('.err').textContent = err.message; });
+  });
+}
+function save(blob, name) {
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name });
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+}
+// A print-ready picture: the code, big, with its name underneath.
+function qrPng(text, label) {
+  const m = qrMatrix(text), cell = Math.floor(960 / (m.length + 8)), side = cell * (m.length + 8);
+  const c = Object.assign(document.createElement('canvas'), { width: side, height: side + 90 }), g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.fillStyle = '#000';
+  m.forEach((row, y) => row.forEach((on, x) => { if (on) g.fillRect((x + 4) * cell, (y + 4) * cell, cell, cell); }));
+  g.font = '600 36px system-ui, sans-serif'; g.textAlign = 'center'; g.fillText('Scan to book', side / 2, side + 20);
+  g.font = '24px system-ui, sans-serif'; g.fillStyle = '#555'; g.fillText(label.slice(0, 50), side / 2, side + 60);
+  return new Promise((res) => c.toBlob(res, 'image/png'));
 }

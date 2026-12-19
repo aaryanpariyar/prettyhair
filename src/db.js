@@ -164,6 +164,7 @@ export function openDb(file) {
   seedShop(db);
   migrateShops(db);
   migratePayments(db);
+  migrateFunnel(db);
   if (file !== ':memory:') { try { fs.chmodSync(file, 0o600); } catch { /* not fatal */ } }
   return db;
 }
@@ -338,6 +339,45 @@ function migrateShops(db) {
 export const PAY_STATUSES = ['unknown', 'unpaid', 'partially_paid', 'paid', 'partially_refunded', 'refunded'];
 export const PAY_METHODS = ['cash', 'card', 'esewa', 'khalti', 'fonepay', 'bank', 'gift_card', 'other'];
 export const SOURCES = ['unknown', 'online', 'walk_in', 'phone', 'staff'];
+
+// Phase 3: the booking funnel. Events hold no personal data: no user, IP, device or booking id, only the shop, the
+// step, an anonymous per-tab visit id (made in the browser, forgotten when the tab closes) and where the visit came from.
+export const EVENTS = ['shop_viewed', 'service_selected', 'time_selected', 'booking_confirmed', 'booking_completed'];
+export const CHANNELS = ['direct', 'qr', 'campaign', 'social', 'search', 'referral'];
+function migrateFunnel(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS events (
+      id         INTEGER PRIMARY KEY,
+      shop_id    INTEGER NOT NULL REFERENCES shops(id),
+      name       TEXT NOT NULL CHECK (name IN (${EVENTS.map((e) => `'${e}'`).join(',')})),
+      visit      TEXT,
+      channel    TEXT NOT NULL DEFAULT 'direct' CHECK (channel IN (${CHANNELS.map((e) => `'${e}'`).join(',')})),
+      source     TEXT,
+      medium     TEXT,
+      campaign   TEXT,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS events_once ON events(shop_id, visit, name);
+    CREATE INDEX IF NOT EXISTS events_shop_time ON events(shop_id, name, created_at);
+    CREATE INDEX IF NOT EXISTS events_time ON events(created_at);
+    -- Named QR codes an owner prints (window poster, business card...). Scans arrive as ?qr=<code>.
+    CREATE TABLE IF NOT EXISTS qr_links (
+      id         INTEGER PRIMARY KEY,
+      shop_id    INTEGER NOT NULL REFERENCES shops(id),
+      label      TEXT NOT NULL,
+      code       TEXT NOT NULL,
+      active     INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      UNIQUE (shop_id, code)
+    );
+  `);
+  // Where each online booking came from. Older bookings stay NULL: not known.
+  const have = new Set(db.prepare('PRAGMA table_info(bookings)').all().map((c) => c.name));
+  for (const col of ['channel', 'campaign']) if (!have.has(col)) db.exec(`ALTER TABLE bookings ADD COLUMN ${col} TEXT`);
+  db.exec('CREATE INDEX IF NOT EXISTS bookings_shop_created ON bookings(shop_id, created_at)');
+  // Keep about 13 months of funnel events; reports never look further back than a year.
+  db.prepare("DELETE FROM events WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-400 days')").run();
+}
 
 function migratePayments(db) {
   const cols = new Set(db.prepare('PRAGMA table_info(bookings)').all().map((c) => c.name));

@@ -7,6 +7,7 @@ import { setupInstall } from './install.js';
 import { pushState, enablePush, disablePush, syncPush, forgetDevice } from './push.js';
 import { growthView } from './growth.js';
 import { payTag, payButtons, payDialog } from './pay.js';
+import { track, via } from './track.js';
 
 const SVG = {
   book: '<path d="M8 16 17 3M16 16 7 3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="18" r="3"/>',
@@ -143,6 +144,7 @@ VIEWS.book = async () => {
     </div>`);
   $('#note').addEventListener('input', (e) => { pick.note = e.target.value; });
   $('#promo').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('[data-act=applyCode]').click(); } });
+  if (me?.role === 'customer') track('shop_viewed');
   await loadDays();
 };
 
@@ -236,7 +238,7 @@ async function confirmBooking(btn) {
   bookBusy = true; summary();
   const s = svcOf(pick.svc), b = barberOf(pick.barber);
   try {
-    const { booking } = await api('POST', '/api/bookings', { barberId: pick.barber, serviceId: pick.svc, date: pick.date, start: pick.time, note: pick.note, ...(pick.code ? { promoCode: pick.code } : {}) });
+    const { booking } = await api('POST', '/api/bookings', { barberId: pick.barber, serviceId: pick.svc, date: pick.date, start: pick.time, note: pick.note, via: via(), ...(pick.code ? { promoCode: pick.code } : {}) });
     const r = btn.getBoundingClientRect();
     burst(r.left + r.width / 2, r.top + r.height / 2);
     pick.time = null; pick.note = ''; pick.code = ''; if ($('#note')) $('#note').value = ''; if ($('#promo')) $('#promo').value = '';
@@ -561,9 +563,9 @@ document.addEventListener('click', async (e) => {
   try {
     switch (act) {
       case 'barber': pick.barber = Number(id); pick.time = null; $$('.chair').forEach((b) => b.setAttribute('aria-pressed', b === t)); await loadDays(); break;
-      case 'svc': pick.svc = Number(id); pick.time = null; $$('.svc-opt').forEach((b) => b.setAttribute('aria-pressed', b === t)); await loadDays(); break;
+      case 'svc': track('service_selected'); pick.svc = Number(id); pick.time = null; $$('.svc-opt').forEach((b) => b.setAttribute('aria-pressed', b === t)); await loadDays(); break;
       case 'day': pick.date = id; pick.time = null; $$('.day').forEach((b) => b.setAttribute('aria-pressed', b === t)); await loadSlots(); break;
-      case 'time': pick.time = Number(id); $$('.time').forEach((b) => b.setAttribute('aria-pressed', b === t)); summary(); await refreshQuote(); break;
+      case 'time': track('service_selected'); track('time_selected'); pick.time = Number(id); $$('.time').forEach((b) => b.setAttribute('aria-pressed', b === t)); summary(); await refreshQuote(); break;
       case 'confirm': await confirmBooking(t); break;
       case 'applyCode': pick.code = $('#promo').value.trim().toUpperCase(); $('#promo').value = pick.code; await refreshQuote(); if (pick.code && quote?.codeError) pick.code = ''; break;
       case 'wait': {
