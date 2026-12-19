@@ -1,10 +1,11 @@
 // Growth: money report, deals and promo codes, gift cards. Shared by the owner's app and the admin panel.
 import { $, $$, esc, api, toast, openDialog, closeDialog, confirmBox, formData, busy, money, niceDate, when, plural, hm } from './ui.js';
 import { METHOD_NAME } from './pay.js';
+import { dashboard } from './dash.js';
 
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const SUBS = [['report', 'Money'], ['deals', 'Deals and codes'], ['gifts', 'Gift cards']];
-let sub = 'report', month = null, giftQ = '';
+const SUBS = [['dash', 'Dashboard'], ['report', 'Month report'], ['deals', 'Deals and codes'], ['gifts', 'Gift cards']];
+let sub = 'dash', month = null, giftQ = '';
 let ctx = null; // { base, paint, onError, root }
 let promos = [], services = [], cards = [], cur = 'Rs';
 
@@ -35,6 +36,7 @@ export async function growthView({ base, paint, onError, root, currency }) {
 async function render() {
   const head = `<div class="h-row"><div><p class="eyebrow">Grow the shop</p><h1>Growth</h1></div></div>
     <div class="seg-row" role="tablist">${SUBS.map(([k, l]) => `<button class="chip" role="tab" data-g="sub" data-k="${k}" aria-selected="${sub === k}">${l}</button>`).join('')}</div>`;
+  if (sub === 'dash') return dashboard({ ...ctx, rerender: render, admin: ctx.base === '/api/admin' }, head);
   if (sub === 'report') return report(head);
   if (sub === 'deals') return deals(head);
   return gifts(head);

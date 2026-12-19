@@ -841,18 +841,155 @@ export function registerRoutes(app) {
   // shop's calendar here, so a payment at 00:05 Kathmandu time on the 1st counts on the 1st.
   function ledger(s, from, to) {
     const [a, z] = utcRange(from, to, s.tz);
-    return q(`SELECT p.kind, p.amount, p.method, p.created_at, p.booking_id, b.barber_id, br.name AS barber, b.service, b.customer_id, u.name AS customer, b.promo_id
+    return q(`SELECT p.kind, p.amount, p.method, p.note, p.created_at, p.booking_id, b.ref, b.source, b.barber_id, br.name AS barber, b.service, b.customer_id, u.name AS customer, b.promo_id, pu.name AS taken_by
         FROM payments p JOIN bookings b ON b.id = p.booking_id JOIN barbers br ON br.id = b.barber_id JOIN users u ON u.id = b.customer_id
+        LEFT JOIN users pu ON pu.id = p.created_by
         WHERE p.shop_id = ? AND p.created_at >= ? AND p.created_at < ? ORDER BY p.id`).all(s.id, a, z)
-      .map((p) => ({ ...p, net: p.kind === 'payment' ? p.amount : -p.amount, day: shopNow(s.tz, new Date(p.created_at)).date }));
+      .map((p) => { const t = shopNow(s.tz, new Date(p.created_at)); return { ...p, net: p.kind === 'payment' ? p.amount : -p.amount, day: t.date, min: t.min }; });
   }
   const sumNet = (rows) => rows.reduce((n, p) => n + p.net, 0);
-  // Still to come in: open bookings from now on, less anything already paid on them.
-  const expectedIn = (s) => {
+  // Still to come in: open bookings from now on (up to a last day, if given), less anything already paid on them.
+  const expectedIn = (s, until = '9999-12-31') => {
     const now = shopNow(s.tz);
     return q(`SELECT COALESCE(SUM(MAX(price - (paid_amount - refunded_amount), 0)), 0) AS n FROM bookings
-      WHERE shop_id = ? AND status = 'booked' AND (date > ? OR (date = ? AND start_min > ?))`).get(s.id, now.date, now.date, now.min).n;
+      WHERE shop_id = ? AND status = 'booked' AND (date > ? OR (date = ? AND start_min > ?)) AND date <= ?`).get(s.id, now.date, now.date, now.min, until).n;
   };
+
+  // ---------- dashboard: any period, side by side with the period before ----------
+  const daysBetween = (a, b) => Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / 86_400_000);
+  const share = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : null);
+  // The period asked for, on the shop's own calendar, and the one just before it to compare against.
+  function periodOf(ctx, s) {
+    const today = shopNow(s.tz).date, range = ctx.query.get('range') || '30d';
+    let from, to = today, prevFrom, prevTo;
+    if (range === 'today') from = today;
+    else if (range === '7d') from = addDays(today, -6);
+    else if (range === '30d') from = addDays(today, -29);
+    else if (range === 'month') {
+      // This month so far, against the same days of last month.
+      from = today.slice(0, 8) + '01';
+      const last = addDays(from, -1);
+      prevFrom = last.slice(0, 8) + '01';
+      prevTo = [last, last.slice(0, 8) + today.slice(8)].sort()[0];
+    } else if (range === 'custom') {
+      from = ctx.query.get('from'); to = ctx.query.get('to');
+      if (!isDate(from) || !isDate(to)) throw bad('Dates must look like 2026-01-31.');
+      if (from > to) throw bad('The start date must be on or before the end date.');
+      if (daysBetween(from, to) > 366) throw bad('Pick at most a year at a time.');
+    } else throw bad('Pick today, 7 days, 30 days, this month or your own dates.');
+    const days = daysBetween(from, to) + 1;
+    if (!prevFrom) { prevTo = addDays(from, -1); prevFrom = addDays(from, -days); }
+    return { range, from, to, days, prevFrom, prevTo };
+  }
+  // The headline numbers for one shop and period. Revenue counts by the day money was taken; visits, cancellations
+  // and no-shows by the appointment day.
+  function metrics(s, from, to) {
+    const money = ledger(s, from, to);
+    const revenue = sumNet(money);
+    const gross = money.filter((p) => p.kind === 'payment').reduce((n, p) => n + p.amount, 0);
+    const paidBookings = new Set(money.filter((p) => p.kind === 'payment').map((p) => p.booking_id)).size;
+    const b = q(`SELECT COUNT(*) AS total, COALESCE(SUM(status = 'completed'), 0) AS completed, COALESCE(SUM(status = 'cancelled'), 0) AS cancelled,
+      COALESCE(SUM(status = 'noshow'), 0) AS noshows FROM bookings WHERE shop_id = ? AND date BETWEEN ? AND ?`).get(s.id, from, to);
+    const c = q(`SELECT COUNT(*) AS customers, COALESCE(SUM(EXISTS (SELECT 1 FROM bookings o WHERE o.shop_id = ? AND o.customer_id = c.customer_id
+        AND o.status = 'completed' AND o.date < ?)), 0) AS back
+      FROM (SELECT DISTINCT customer_id FROM bookings WHERE shop_id = ? AND status = 'completed' AND date BETWEEN ? AND ?) c`).get(s.id, from, s.id, from, to);
+    return {
+      revenue, gross, refunds: gross - revenue, paidBookings, avg: paidBookings ? Math.round(revenue / paidBookings) : 0,
+      bookings: b.total, completed: b.completed, cancelled: b.cancelled, noshows: b.noshows,
+      customers: c.customers, returning: c.back, repeatRate: share(c.back, c.customers),
+      cancelRate: share(b.cancelled, b.total), noshowRate: share(b.noshows, b.completed + b.noshows),
+    };
+  }
+
+  shared('GET', '/api/owner/analytics', OWNER, '/api/admin/analytics', (ctx) => {
+    const s = ctxShop(ctx), p = periodOf(ctx, s), sid = s.id;
+    const money = ledger(s, p.from, p.to);
+    const inPeriod = 'shop_id = ? AND date BETWEEN ? AND ?';
+    const byKey = (rows, key) => rows.reduce((m, x) => m.set(x[key], (m.get(x[key]) || 0) + x.net), new Map());
+    const breakdown = (rev, counts, name = (k) => k) => [...new Set([...rev.keys(), ...counts.keys()])]
+      .map((k) => ({ key: k, name: name(k), revenue: rev.get(k) || 0, completed: counts.get(k) || 0 }))
+      .sort((a, b) => b.revenue - a.revenue || b.completed - a.completed);
+    const counts = (col) => new Map(q(`SELECT ${col} AS k, COUNT(*) AS n FROM bookings WHERE ${inPeriod} AND status = 'completed' GROUP BY ${col}`).all(sid, p.from, p.to).map((x) => [x.k, x.n]));
+    const barberNames = new Map(q('SELECT id, name FROM barbers WHERE shop_id = ?').all(sid).map((b) => [b.id, b.name]));
+    const unrecorded = q(`SELECT COUNT(*) AS n, COALESCE(SUM(price - (paid_amount - refunded_amount)), 0) AS due FROM bookings
+      WHERE ${inPeriod} AND status = 'completed' AND payment_status IN ('unknown','unpaid','partially_paid') AND price > paid_amount - refunded_amount`).get(sid, p.from, p.to);
+    const daily = byKey(money, 'day');
+    return {
+      shop: { id: s.id, name: s.name }, currency: s.currency, tz: s.tz, period: p,
+      now: metrics(s, p.from, p.to), before: metrics(s, p.prevFrom, p.prevTo),
+      expected: expectedIn(s, p.to), expectedAll: expectedIn(s), unrecorded: { visits: unrecorded.n, due: unrecorded.due },
+      days: Array.from({ length: p.days }, (_, i) => { const d = addDays(p.from, i); return { date: d, revenue: daily.get(d) || 0 }; }),
+      services: breakdown(byKey(money, 'service'), counts('service')),
+      barbers: breakdown(byKey(money, 'barber_id'), counts('barber_id'), (k) => barberNames.get(k) || 'Removed barber'),
+      methods: [...byKey(money, 'method')].map(([k, v]) => ({ key: k, revenue: v })).sort((a, b) => b.revenue - a.revenue),
+      sources: breakdown(byKey(money, 'source'), counts('source')),
+      // When people come in: every booking that was not cancelled, by appointment day and hour.
+      weekdays: q(`SELECT CAST(strftime('%w', date) AS INTEGER) AS dow, COUNT(*) AS n FROM bookings WHERE ${inPeriod} AND status != 'cancelled' GROUP BY 1`).all(sid, p.from, p.to),
+      hours: q(`SELECT start_min / 60 AS hour, COUNT(*) AS n FROM bookings WHERE ${inPeriod} AND status != 'cancelled' GROUP BY 1 ORDER BY 1`).all(sid, p.from, p.to),
+    };
+  });
+
+  // All shops side by side, each on its own calendar. Admin only.
+  r.add('GET', '/api/admin/analytics/shops', ADMIN, (ctx) => {
+    const rows = q('SELECT id FROM shops ORDER BY id').all().map(({ id }) => {
+      const s = shopOf(id), p = periodOf(ctx, s), m = metrics(s, p.from, p.to);
+      return { id, name: s.name, slug: s.slug, active: s.active, currency: s.currency, from: p.from, to: p.to, ...m, before: metrics(s, p.prevFrom, p.prevTo).revenue, expected: expectedIn(s, p.to) };
+    });
+    return { shops: rows };
+  });
+
+  // Spreadsheet download of the same period: every payment and refund, or every booking. No phone numbers or emails.
+  const csvCell = (v) => {
+    if (v == null) return '';
+    let t = String(v);
+    if (typeof v === 'string' && /^[=+\-@\t\r]/.test(t)) t = "'" + t; // stop spreadsheet apps running it as a formula
+    return /[",\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+  };
+  const toCsv = (head, rows) => '\ufeff' + [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+  shared('GET', '/api/owner/analytics/export', OWNER, '/api/admin/analytics/export', (ctx) => {
+    const s = ctxShop(ctx), p = periodOf(ctx, s), type = ctx.query.get('type') === 'bookings' ? 'bookings' : 'payments';
+    const local = (iso) => { if (!iso) return ''; const t = shopNow(s.tz, new Date(iso)); return `${t.date} ${hm(t.min)}`; };
+    let csv;
+    if (type === 'payments') {
+      csv = toCsv(['Date', 'Time', 'Type', `Amount (${s.currency})`, 'Method', 'Booking', 'Service', 'Barber', 'Source', 'Taken by', 'Note'],
+        ledger(s, p.from, p.to).map((x) => [x.day, hm(x.min), x.kind, x.net, x.method, x.ref, x.service, x.barber, x.source, x.taken_by, x.note]));
+    } else {
+      csv = toCsv(['Booking', 'Date', 'Time', 'Service', 'Barber', 'Status', 'Source', 'Menu price', 'Discount', 'Price', 'Paid', 'Refunded', 'Payment status', 'Payment method', 'Booked at', 'Completed at'],
+        q(`SELECT b.*, br.name AS barber FROM bookings b JOIN barbers br ON br.id = b.barber_id WHERE b.shop_id = ? AND b.date BETWEEN ? AND ? ORDER BY b.date, b.start_min`).all(s.id, p.from, p.to)
+          .map((b) => [b.ref, b.date, hm(b.start_min), b.service, b.barber, b.status, b.source, b.list_price ?? '', b.discount, b.price, b.paid_amount, b.refunded_amount, b.payment_status, b.payment_method, local(b.created_at), local(b.completed_at)]));
+    }
+    audit(ctx, 'analytics.export', `${type} ${s.slug} ${p.from}..${p.to}`);
+    ctx.res.writeHead(200, {
+      'Content-Type': 'text/csv; charset=utf-8', 'Cache-Control': 'no-store',
+      'Content-Disposition': `attachment; filename="${s.slug}-${type}-${p.from}-to-${p.to}.csv"`,
+    });
+    ctx.res.end(csv);
+  });
+
+  // ---------- what shops pay for the app: the platform's own books, never mixed into a shop's revenue ----------
+  r.add('GET', '/api/admin/billing', ADMIN, () => ({
+    shops: q(`SELECT s.id, s.name, s.active,
+        COALESCE(SUM(CASE c.kind WHEN 'charge' THEN c.amount END), 0) AS charged,
+        COALESCE(SUM(CASE c.kind WHEN 'payment' THEN c.amount END), 0) AS paid,
+        COALESCE(SUM(CASE c.kind WHEN 'credit' THEN c.amount END), 0) AS credited
+      FROM shops s LEFT JOIN platform_charges c ON c.shop_id = s.id GROUP BY s.id ORDER BY s.id`).all()
+      .map((x) => ({ ...x, active: !!x.active, owed: x.charged - x.paid - x.credited })),
+    entries: q(`SELECT c.id, c.shop_id AS shopId, s.name AS shop, c.kind, c.amount, c.period, c.note, c.created_at AS at, u.name AS by
+      FROM platform_charges c JOIN shops s ON s.id = c.shop_id LEFT JOIN users u ON u.id = c.created_by ORDER BY c.id DESC LIMIT 200`).all(),
+  }));
+  r.add('POST', '/api/admin/billing', ADMIN, (ctx) => {
+    const b = ctx.body;
+    const shopId = int(b.shopId, 'Shop', { min: 1 });
+    if (!q('SELECT 1 FROM shops WHERE id = ?').get(shopId)) throw notFound('No such shop.');
+    if (!['charge', 'payment', 'credit'].includes(b.kind)) throw bad('Pick charge, payment received or credit.');
+    const amount = int(b.amount, 'Amount', { min: 1, max: 10_000_000 });
+    const period = str(b.period, 'Period', { max: 40, required: false }) || '';
+    const note = str(b.note, 'Note', { max: 160, required: false }) || '';
+    const id = Number(q('INSERT INTO platform_charges (shop_id, kind, amount, period, note, created_by) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(shopId, b.kind, amount, period, note, ctx.user.id).lastInsertRowid);
+    audit(ctx, `billing.${b.kind}`, `shop ${shopId} ${amount}`);
+    return { id };
+  });
 
   // ======================= owner =======================
   shared('GET', '/api/owner/overview', OWNER, '/api/admin/today', (ctx) => {

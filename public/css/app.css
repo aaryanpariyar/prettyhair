@@ -278,3 +278,23 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 14.5px; }
 .side .shop-pick { margin: -10px 8px 14px; }
 .side .shop-pick select.input { width: 100%; max-width: none; }
 @media (max-width: 860px) { .side .shop-pick { margin: 0; flex: 0 0 auto; } .side .shop-pick select.input { width: auto; } }
+
+/* revenue dashboard */
+.fig .delta { display: block; margin-top: 6px; font-size: 13px; font-weight: 700; color: var(--dim); }
+.fig .delta.up { color: var(--ok); } .fig .delta.down { color: var(--red-l); }
+.tbl .delta { font-size: 12px; font-weight: 700; color: var(--dim); } .tbl .delta.up { color: var(--ok); } .tbl .delta.down { color: var(--red-l); }
+.fig.skel b, .fig.skel span { display: block; border-radius: 8px; background: var(--line); color: transparent; animation: skel 1.2s ease-in-out infinite alternate; }
+.fig.skel span { margin-top: 10px; height: 14px; width: 70%; }
+@keyframes skel { to { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .fig.skel b, .fig.skel span { animation: none; } }
+.dash-figs { grid-template-columns: repeat(3, 1fr); }
+.dash-figs .fig b { font-size: clamp(28px, 2.6vw, 38px); white-space: nowrap; }
+.dash-custom { align-items: flex-end; gap: 10px; margin: -6px 0 18px; }
+.dash-custom .field { flex: 0 1 180px; }
+.dash-vs { margin: -16px 0 22px; }
+.item.hot b { color: var(--red-l); }
+@media (max-width: 760px) {
+  .dash-figs { grid-template-columns: 1fr 1fr; }
+  .dash-figs .fig b { font-size: 26px; }
+  .dash-custom .field { flex: 1 1 140px; }
+}

@@ -370,6 +370,20 @@ function migratePayments(db) {
     CREATE INDEX IF NOT EXISTS payments_shop_time ON payments(shop_id, created_at);
     CREATE INDEX IF NOT EXISTS payments_booking ON payments(booking_id);
     CREATE INDEX IF NOT EXISTS bookings_shop_pay ON bookings(shop_id, payment_status, date);
+    -- What each shop owes the platform owner for using the app. Kept apart from the shops' own takings: no report of
+    -- shop revenue reads this table, and only the admin can see it.
+    CREATE TABLE IF NOT EXISTS platform_charges (
+      id         INTEGER PRIMARY KEY,
+      shop_id    INTEGER NOT NULL REFERENCES shops(id),
+      kind       TEXT NOT NULL CHECK (kind IN ('charge','payment','credit')),
+      amount     INTEGER NOT NULL CHECK (amount > 0),
+      period     TEXT NOT NULL DEFAULT '',
+      note       TEXT NOT NULL DEFAULT '',
+      created_by INTEGER REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    );
+    CREATE INDEX IF NOT EXISTS platform_charges_shop ON platform_charges(shop_id, created_at);
+    CREATE INDEX IF NOT EXISTS bookings_shop_customer ON bookings(shop_id, customer_id, status, date);
   `);
 }
 

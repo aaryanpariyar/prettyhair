@@ -401,6 +401,45 @@ VIEWS.shops = async () => {
       <td><div class="acts">${s.id === sel ? '' : `<button class="btn ghost sm" data-act="pickShop" data-id="${s.id}">Work on this shop</button>`}<button class="btn ghost sm" data-act="editShop" data-id="${s.id}">Edit</button></div></td></tr>`).join('')
       || '<tr><td colspan="7" class="mute center">No shops yet.</td></tr>'}</tbody></table></div>`);
 };
+// ---------- billing: what each shop pays you for the app, kept apart from the shops' own money ----------
+let billing = null;
+VIEWS.billing = async () => {
+  billing = await api('GET', '/api/admin/billing');
+  const KIND = { charge: 'Charged', payment: 'Paid you', credit: 'Credit' };
+  const owedTotal = billing.shops.reduce((n, s) => n + Math.max(0, s.owed), 0);
+  paint(`<div class="h-row"><div><h1>Billing</h1><p class="mute">What shops pay you for using the app. This is your money, not theirs: it never shows in any shop's revenue, and owners cannot see it.</p></div>
+      <button class="btn go" data-act="newCharge">Add entry</button></div>
+    <div class="figs"><div class="fig ${owedTotal ? 'hot' : ''}"><b class="num">${esc(money(owedTotal))}</b><span>owed to you by all shops</span></div>
+      <div class="fig"><b class="num">${esc(money(billing.shops.reduce((n, s) => n + s.paid, 0)))}</b><span>received, all time</span></div></div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Shop</th><th class="num">Charged</th><th class="num">Paid</th><th class="num">Credits</th><th class="num">Owed</th><th></th></tr></thead><tbody>
+    ${billing.shops.map((s) => `<tr><td><strong>${esc(s.name)}</strong>${s.active ? '' : ' <span class="tag">Closed</span>'}</td><td class="num">${esc(money(s.charged))}</td><td class="num">${esc(money(s.paid))}</td>
+      <td class="num">${esc(money(s.credited))}</td><td class="num"><b>${esc(money(s.owed))}</b></td>
+      <td><div class="acts"><button class="btn ghost sm" data-act="newCharge" data-id="${s.id}" data-k="charge">Charge</button><button class="btn ghost sm" data-act="newCharge" data-id="${s.id}" data-k="payment">Payment received</button></div></td></tr>`).join('')}
+    </tbody></table></div>
+    <h2 class="section">History</h2>
+    ${billing.entries.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>When</th><th>Shop</th><th>Entry</th><th>For</th><th class="num">Amount</th><th>By</th></tr></thead><tbody>
+      ${billing.entries.map((e) => `<tr><td class="small">${esc(when(e.at))}</td><td>${esc(e.shop)}</td><td>${KIND[e.kind]}${e.note ? `<br><span class="small mute">${esc(e.note)}</span>` : ''}</td><td>${esc(e.period)}</td>
+        <td class="num">${e.kind === 'charge' ? '' : '−'}${esc(money(e.amount))}</td><td class="small">${esc(e.by || '')}</td></tr>`).join('')}</tbody></table></div>`
+      : '<div class="empty"><p>No entries yet. Add a charge when you bill a shop, and a payment when it pays you.</p></div>'}`);
+};
+function chargeDialog(shopId, kind = 'charge') {
+  openDialog(`<form class="stack" id="fCharge"><h2>Billing entry</h2>
+    <label class="field">Shop<select class="input" name="shopId">${billing.shops.map((s) => `<option value="${s.id}" ${s.id === shopId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+    <div class="field">Type<div class="days-pick">${[['charge', 'Charge'], ['payment', 'Payment received'], ['credit', 'Credit or discount']].map(([k, l]) => `<label><input type="radio" name="kind" value="${k}" ${k === kind ? 'checked' : ''}>${l}</label>`).join('')}</div></div>
+    <label class="field">Amount (Rs)<input name="amount" type="number" inputmode="numeric" min="1" step="1" required></label>
+    <label class="field">For <span class="hint">optional, for example 2026-05 or "Setup"</span><input name="period" maxlength="40"></label>
+    <label class="field">Note <span class="hint">optional</span><input name="note" maxlength="160"></label>
+    <p class="err" role="alert"></p>
+    <div class="row"><button class="btn go">Save</button><button type="button" class="btn ghost" data-close>Cancel</button></div></form>`);
+  const f = $('#fCharge');
+  f.addEventListener('submit', (e) => {
+    e.preventDefault();
+    busy(f.querySelector('button.go'), async () => {
+      await api('POST', '/api/admin/billing', { shopId: Number(f.elements.shopId.value), kind: f.elements.kind.value, amount: Number(f.elements.amount.value), period: f.elements.period.value, note: f.elements.note.value });
+      closeDialog(); toast('Saved.'); await VIEWS.billing();
+    }).catch((x) => { f.querySelector('.err').textContent = x.message; });
+  });
+}
 function shopDialog(s) {
   const isNew = !s;
   openDialog(`<form class="stack" id="fShops"><h2>${isNew ? 'Add a shop' : 'Edit shop'}</h2>
@@ -483,6 +522,7 @@ V().addEventListener('click', async (e) => {
       case 'restoreBarber': await api('POST', `/api/admin/barbers/${id}/restore`); toast('Restored as “On leave”. Edit them to start taking bookings again.'); await VIEWS.barbers(); break;
       case 'newShop': shopDialog(null); break;
       case 'editShop': shopDialog(shops.find((s) => s.id === id)); break;
+      case 'newCharge': chargeDialog(id || undefined, t.dataset.k); break;
       case 'pickShop': pickShop(id); break;
       case 'newUser': await userDialog(null); break;
       case 'editUser': await userDialog(u); break;
