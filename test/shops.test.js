@@ -49,10 +49,10 @@ const pastBooking = async (shopId, customerId, barberId, serviceId, ref) => Numb
 // ---------------------------------------------------------------------------------------------------------------
 test('admin adds a second shop with its own owner, barber, menu and rewards', async () => {
   const admin = client(); await admin.login('admin@s.local', 'admin');
-  let r = await admin.call('POST', '/api/admin/shops', { name: 'Second Chair' });
+  let r = await admin.call('POST', '/api/admin/clients', { name: 'Second Chair' });
   assert.equal(r.status, 200); B = r.data.id; assert.equal(r.data.slug, 'second-chair');
-  assert.equal((await admin.call('POST', '/api/admin/shops', { name: 'Dup', slug: 'second-chair' })).status, 409);
-  assert.equal((await admin.call('POST', '/api/admin/shops', { name: 'Bad', slug: '12' })).status, 400);
+  assert.equal((await admin.call('POST', '/api/admin/clients', { name: 'Dup', slug: 'second-chair' })).status, 409);
+  assert.equal((await admin.call('POST', '/api/admin/clients', { name: 'Bad', slug: '12' })).status, 400);
   const X = { 'X-Shop': String(B) };
   r = await admin.call('POST', '/api/admin/users', { role: 'owner', name: 'Owner Bee', email: 'owner-b@s.local', password: PW, shopId: B });
   assert.equal(r.status, 200); ids.ownerB = r.data.id;
@@ -99,13 +99,13 @@ test('a booking belongs to its barber\'s shop, and mixing shops is refused', asy
   assert.equal((await c.call('POST', '/api/bookings', { barberId: ids.barberB, serviceId: 1, date: day, start: 660 })).status, 404);
   // A closed shop takes no bookings.
   const admin = client(); await admin.login('admin@s.local', 'admin');
-  assert.equal((await admin.call('PATCH', `/api/admin/shops/${B}`, { active: false })).status, 200);
+  assert.equal((await admin.call('POST', `/api/admin/clients/${B}/status`, { action: 'suspend' })).status, 200);
   assert.equal((await c.call('POST', '/api/bookings', { barberId: ids.barberB, serviceId: ids.svcB, date: day, start: 690 })).status, 404);
   assert.equal((await client().call('GET', '/api/public/shop?shop=second-chair')).data.shop.id, 1);
-  assert.equal((await admin.call('PATCH', `/api/admin/shops/${B}`, { active: true })).status, 200);
-  assert.equal((await admin.call('PATCH', '/api/admin/shops/1', { active: false })).status, 200);
-  assert.equal((await admin.call('PATCH', `/api/admin/shops/${B}`, { active: false })).status, 409, 'keep one shop open');
-  assert.equal((await admin.call('PATCH', '/api/admin/shops/1', { active: true })).status, 200);
+  assert.equal((await admin.call('POST', `/api/admin/clients/${B}/status`, { action: 'reactivate' })).status, 200);
+  assert.equal((await admin.call('POST', '/api/admin/clients/1/status', { action: 'suspend' })).status, 200);
+  assert.equal((await admin.call('POST', `/api/admin/clients/${B}/status`, { action: 'archive' })).status, 409, 'keep one shop open');
+  assert.equal((await admin.call('POST', '/api/admin/clients/1/status', { action: 'reactivate' })).status, 200);
 });
 
 test('shop A\'s owner cannot see or change anything of shop B, even by naming it', async () => {

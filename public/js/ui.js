@@ -44,6 +44,21 @@ export const ampm = (m) => { const h = Math.floor(m / 60), mm = m % 60; return `
 export const money = (n, cur = 'Rs') => `${cur} ${Number(n || 0).toLocaleString('en-IN')}`;
 export const addDays = (s, n) => { const d = new Date(s + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 export const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+// Platform money is integer paisa (NPR x 100). Typed rupees like "1,699.50" become 169950 without floating point.
+export const npr = (p) => 'Rs ' + (Number(p || 0) / 100).toLocaleString('en-IN', { minimumFractionDigits: p % 100 ? 2 : 0, maximumFractionDigits: 2 });
+export function toPaisa(v) {
+  const m = /^\s*(\d{1,9})(?:\.(\d{1,2}))?\s*$/.exec(String(v ?? '').replace(/,/g, ''));
+  return m ? Number(m[1]) * 100 + Number((m[2] || '').padEnd(2, '0')) : NaN;
+}
+export const rupees = (p) => (p == null ? '' : String(p / 100));
+// A CSV file from rows already on the page. Cells that start like a formula are quoted so spreadsheets do not run them.
+export function downloadCsv(name, head, rows) {
+  const cell = (v) => { let t = v == null ? '' : String(v); if (/^[=+\-@\t\r]/.test(t) && typeof v === 'string') t = "'" + t; return /[",\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+  const blob = new Blob(['\ufeff' + [head, ...rows].map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8' });
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
 export const when = (iso) => { try { return new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); } catch { return iso; } };
 export const initials = (n) => String(n || '?').split(/\s+/).map((x) => x[0]).join('').slice(0, 2).toUpperCase();
 

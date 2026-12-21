@@ -103,7 +103,6 @@ test('a many-shop database keeps every shop apart, and a changed copy is caught'
   const card = Number(lite.prepare("INSERT INTO gift_cards (code, amount, balance, shop_id) VALUES ('AAAA-BBBB', 1000, 600, 2)").run().lastInsertRowid);
   lite.prepare("INSERT INTO gift_moves (card_id, kind, delta) VALUES (?, 'issue', 1000)").run(card);
   lite.prepare("INSERT INTO gift_moves (card_id, kind, delta) VALUES (?, 'use', -400)").run(card);
-  lite.prepare("INSERT INTO platform_charges (shop_id, kind, amount, period) VALUES (2, 'charge', 1699, '2026-06')").run();
   lite.close();
 
   const url = await freshDb();

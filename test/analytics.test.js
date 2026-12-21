@@ -123,7 +123,7 @@ test('CSV export: payments and bookings, safe to open in a spreadsheet', async (
 
 test('only owners and admin see money; each owner only their own shop', async () => {
   const admin = client(); await admin.login('admin@a.local', 'admin');
-  B = (await admin.call('POST', '/api/admin/shops', { name: 'Other Shop' })).data.id;
+  B = (await admin.call('POST', '/api/admin/clients', { name: 'Other Shop' })).data.id;
   await admin.call('POST', '/api/admin/users', { role: 'owner', name: 'Owner B', email: 'owner-b@a.local', password: PW, shopId: B });
   const bb = (await admin.call('POST', '/api/admin/users', { role: 'barber', name: 'Barber B', email: 'barber-b@a.local', password: PW, shopId: B })).data.id;
   const barberB = (await app.db.prepare('SELECT id FROM barbers WHERE user_id = ?').get(bb)).id;
@@ -145,28 +145,11 @@ test('only owners and admin see money; each owner only their own shop', async ()
   assert.equal((await barber.call('GET', '/api/owner/analytics/export?range=7d')).status, 403);
   const customer = client(); await customer.login('cust@a.local');
   assert.equal((await customer.call('GET', '/api/owner' + WEEK)).status, 403);
-  for (const u of ['/api/admin/analytics/shops?range=7d', '/api/admin/billing', '/api/admin' + WEEK]) assert.equal((await ownerA.call('GET', u)).status, 401, u);
+  for (const u of ['/api/admin/analytics/shops?range=7d', '/api/admin/finance', '/api/admin' + WEEK]) assert.equal((await ownerA.call('GET', u)).status, 401, u);
 
   // Admin: any one shop, or all side by side.
   assert.equal((await admin.call('GET', '/api/admin' + WEEK, null, { 'X-Shop': String(B) })).data.now.revenue, 9000);
   const all = (await admin.call('GET', '/api/admin/analytics/shops?range=custom&from=2026-05-01&to=2026-05-07')).data.shops;
   assert.deepEqual(all.map((s) => [s.id, s.revenue]), [[1, 770], [B, 9000]]);
   assert.equal(all[0].before, 50);
-});
-
-test('what shops pay for the app is kept apart from what shops earn', async () => {
-  const admin = client(); await admin.login('admin@a.local', 'admin');
-  const before = (await admin.call('GET', '/api/admin' + WEEK)).data.now.revenue;
-  assert.equal((await admin.call('POST', '/api/admin/billing', { shopId: 1, kind: 'charge', amount: 1500, period: '2026-05', note: 'May plan' })).status, 200);
-  assert.equal((await admin.call('POST', '/api/admin/billing', { shopId: 1, kind: 'payment', amount: 1000 })).status, 200);
-  assert.equal((await admin.call('POST', '/api/admin/billing', { shopId: 1, kind: 'refund', amount: 1 })).status, 400);
-  assert.equal((await admin.call('POST', '/api/admin/billing', { shopId: 999, kind: 'charge', amount: 1 })).status, 404);
-  assert.equal((await admin.call('POST', '/api/admin/billing', { shopId: 1, kind: 'charge', amount: 2.5 })).status, 400);
-  const bill = (await admin.call('GET', '/api/admin/billing')).data;
-  const s1 = bill.shops.find((s) => s.id === 1);
-  assert.deepEqual([s1.charged, s1.paid, s1.owed], [1500, 1000, 500]);
-  assert.equal(bill.entries.length, 2);
-  assert.equal((await admin.call('GET', '/api/admin' + WEEK)).data.now.revenue, before, 'billing never shows up as shop revenue');
-  const owner = client(); await owner.login('owner@a.local');
-  assert.equal((await owner.call('POST', '/api/admin/billing', { shopId: 1, kind: 'credit', amount: 5 })).status, 401);
 });

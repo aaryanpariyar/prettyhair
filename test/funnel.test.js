@@ -122,7 +122,7 @@ test('a QR visit that books and is completed shows up all the way through the fu
 
 test('each shop sees only its own funnel and QR codes; barbers see none', async () => {
   const admin = client(); await admin.login('admin@f.local', 'admin');
-  const B = (await admin.call('POST', '/api/admin/shops', { name: 'Funnel Two' })).data.id;
+  const B = (await admin.call('POST', '/api/admin/clients', { name: 'Funnel Two' })).data.id;
   await admin.call('POST', '/api/admin/users', { role: 'owner', name: 'Owner Two', email: 'owner2@f.local', password: PW, shopId: B });
   const anon = client();
   await event(anon, 'shop_viewed', visitId(301), { source: 'qr', medium: 'qr', campaign: 'b-only' }, { 'X-Shop': 'funnel-two' });

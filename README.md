@@ -51,7 +51,7 @@ Releases up to this one kept everything in one SQLite file (`/data/barber.db` on
    ```bash
    DATABASE_URL=postgres://postgres@127.0.0.1:5432/rehearsal node scripts/sqlite-to-pg.js ./barber.db
    ```
-   It copies everything in one transaction, then compares every table's row count and, per shop, the money totals (bookings, payments, refunds, points, gift cards, platform billing) and every held time. If anything differs, nothing is kept and it prints what differed. Start the app on the rehearsal database and look around.
+   It copies everything in one transaction, then compares every table's row count and, per shop, the money totals (bookings, payments, refunds, points, gift cards) and every held time. If anything differs, nothing is kept and it prints what differed. Start the app on the rehearsal database and look around.
 3. **Staging:** deploy this release to the staging environment with its own PostgreSQL and `IMPORT_SQLITE=/data/barber.db` (with a copy of the file on staging's volume), and check the site.
 4. **Production:** pause online booking (Shop settings → Pause), add the PostgreSQL service, set `DATABASE_URL` and `IMPORT_SQLITE=/data/barber.db` on the app, and deploy. On its first start the app copies and checks the data before serving anything; a failed copy keeps nothing and the app does not start. Check the deploy log for `Copied and checked`, look around, unpause booking.
 5. Afterwards `IMPORT_SQLITE` does nothing (the database has data) and can be removed. Keep the volume and `barber.db` until you are sure.
@@ -78,11 +78,24 @@ Locked out of admin? On the server, run `npm run create-admin -- you@example.com
 
 One install can run several barbershops. Each shop has its own barbers, menu, rewards, bookings, loyalty points, deals, gift cards and money report.
 
-- **Admin → Shops** adds a shop, renames it, sets its web address (for example `lakeside`) or closes it. The picker at the top of the admin menu chooses which shop the other admin screens work on.
+- **Admin → Clients** adds a business, edits its profile and web address (for example `lakeside`), suspends, archives or restores it. The picker under "This shop" in the admin menu chooses which shop the other admin screens work on.
 - **Owners and barbers** belong to one shop, chosen when the admin creates their login (Users → Add user). The server only ever shows them their own shop, whatever the page asks for.
 - **Customers** have one account for every shop. They reach a shop through `https://yoursite/?shop=lakeside` (or the picker that appears on the site and in the app once there are two open shops). Points earned at a shop are spent at that shop.
 
 **Isolation is enforced twice.** The app pins every request from an owner or barber to their own shop, and PostgreSQL row-level security refuses any row of another shop for those requests, even if a query forgot its shop filter. The app's database role cannot bypass it (`test/isolation.test.js` checks every shop-owned table).
+
+## Platform admin: clients, plans, invoices and finance
+
+The top of the admin menu runs the platform itself. All platform money is stored in paisa (NPR x 100).
+
+- **Clients**: every business with its plan, status (trial, active, suspended, cancelled, archived), price per month, overdue amount, last owner sign-in and a 5-step getting-started checklist (menu, staff, hours, booking page visited, first booking). Search and filter by plan, status, city, type, price, overdue and inactivity; download any list as CSV. A client's page has its profile, subscription, invoices and payments.
+  - **Suspend** stops online booking; data and owner sign-in stay, billing continues. **Archive** also stops billing; nothing is deleted, and it can be restored for 30 days (it comes back suspended).
+  - **Log in as this business** opens the owner's app in a one-hour support session, with a banner on every screen. Every change made in it is written to the audit log under the admin's name, and the owner's password cannot be changed from it.
+- **Plans** (Starter Rs 999, Growth Rs 1,699, Pro Rs 2,499 a month; yearly is 10 x monthly) with staff, branch and SMS limits and features are rows you edit, as are the add-ons (SMS pack, extra branch). Per client: custom price with an optional end date (a founding price lock), free months, extra branches and manual feature unlocks. `canUse(shop, feature)` in `src/billing.js` is the one check for features; the staff limit is enforced when adding staff.
+- **Invoices** are made every hour by the server for each subscription period as it starts (numbered `BF-2026-0001`; a period is never invoiced twice, even if two runs overlap). One-off invoices cover SMS packs or anything else. VAT (13%, adjustable) is switched on under Plans once you are registered. Each invoice downloads as a PDF. Payments (cash, bank, eSewa, Khalti, Fonepay, with a reference number for the non-cash ones) are recorded by hand, can be pending, failed or refunded, and mark the invoice paid when they cover it.
+- **Finance**: MRR, ARR, new, expansion, contraction and churned MRR by month, client counts, churn rate, average revenue per client, plan mix, invoiced vs collected, unpaid invoices by age, your costs and profit, and retention by month joined. MRR is taken from what was actually invoiced, without VAT, spread over yearly periods.
+
+Shops that existed before this release are on Pro with every feature and are **not invoiced until you set a "Next invoice on" date** in their subscription.
 
 ## Install on phones (iOS and Android)
 
@@ -125,7 +138,6 @@ All of these are run by the owner under **Growth** in the app (and by admin unde
 | **Dashboard** | Growth → Dashboard. Pick today, 7 days, 30 days, this month or your own dates, and see it against the period before: revenue (paid minus refunds), completed bookings, average per paid booking, repeat customers, cancellation and no-show rates. Breakdowns by service, barber, payment method and where the booking came from; busiest days and hours; expected money from upcoming bookings and finished visits with no payment recorded, both kept out of revenue. Download payments or bookings as CSV (no emails or phone numbers). Admin also sees every shop side by side. |
 | **Booking funnel** | On the dashboard: how many visits saw the shop, picked a service, picked a time, booked online and were completed, with the share that stopped at each step, split by where the visit came from (QR code, campaign link, social media, search, other sites, direct) and by campaign. Links tagged `utm_source` / `utm_medium` / `utm_campaign` are recognised; the tags are removed from the address bar after the first page. Nothing personal is stored: no account, IP address or device, only an anonymous id for the browser tab, and browsers that send Global Privacy Control or Do Not Track are not counted. Events older than about 13 months are deleted on start-up. |
 | **QR codes** | Dashboard → QR codes for posters: make one code per place (window poster, business card…), download it as PNG or SVG, and see its visits, bookings and revenue under Campaigns and QR codes. Set `PUBLIC_ORIGIN` so codes point at the public site even when made from the admin domain. |
-| **Billing (admin only)** | What each shop pays you for the app: charges, payments received, credits and what is owed. Kept in its own table and never counted in any shop's revenue; owners cannot see it. |
 | **Money report** | Per month: money taken after refunds (only payments actually recorded count, on the day they were taken in the shop's time zone), finished visits with no payment recorded (shown apart, not counted), money expected from upcoming bookings, how people paid, money lost to no-shows, returning customers, new and invited sign-ups, takings by barber, service and day, deals used, best customers, six-month trend. |
 | **Book again** | One tap on a past visit rebooks the same barber and service. |
 
@@ -146,11 +158,14 @@ All of these are run by the owner under **Growth** in the app (and by admin unde
 server.js              entry point (.env loading, one-time SQLite import, admin bootstrap, graceful shutdown)
 src/app.js             HTTP server, sessions, CSRF, origin checks, per-shop request scope, live event stream
 src/routes.js          all API endpoints and business rules
+src/platform.js        platform admin API: clients, plans, invoices, payments, finance
+src/billing.js         plan prices, invoice maths, billing run, MRR, canUse
+src/pdf.js             invoice PDFs (no dependencies)
 src/db.js              PostgreSQL pool, migrations runner, row-level-security scope, seed shop
 migrations/            SQL schema changes, applied once each in order
 src/security.js        hashing, tokens, rate limiter, input validation
 public/                website, app, admin panel (plain HTML/CSS/JS modules)
 scripts/sqlite-to-pg.js  one-time copy from the old SQLite file, with a full comparison
-test/                  end-to-end tests; isolation.test.js (row-level security, booking race), migrate.test.js (the copy)
+test/                  end-to-end tests; isolation.test.js (row-level security, booking race), migrate.test.js (the copy), platform.test.js (billing and finance)
 deploy/                Caddy, nginx, systemd and backup cron
 ```

@@ -73,12 +73,13 @@ export async function createApp(config = loadConfig()) {
   const cookieName = (scope) => (config.secure ? '__Host-' : '') + SESSION[scope].cookie;
 
   const sessions = {
-    async create(res, user, scope, req, ip) {
-      const token = newToken(), now = Date.now(), s = SESSION[scope];
-      await db.prepare(`INSERT INTO sessions (token_hash, user_id, scope, csrf, created_at, last_seen, expires_at, ip, user_agent)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(sha256(token), user.id, scope, newToken(), now, now, now + s.absolute,
-        ip, String(req.headers['user-agent'] || '').slice(0, 200));
-      res.setHeader('Set-Cookie', cookie(cookieName(scope), token, { maxAge: s.absolute / 1000, secure: config.secure }));
+    // impersonator: the admin behind a support session ("log in as this business"), which also ends sooner.
+    async create(res, user, scope, req, ip, { impersonator = null, ttl = SESSION[scope].absolute } = {}) {
+      const token = newToken(), now = Date.now();
+      await db.prepare(`INSERT INTO sessions (token_hash, user_id, scope, csrf, created_at, last_seen, expires_at, ip, user_agent, impersonator)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(sha256(token), user.id, scope, newToken(), now, now, now + ttl,
+        ip, String(req.headers['user-agent'] || '').slice(0, 200), impersonator);
+      res.setHeader('Set-Cookie', cookie(cookieName(scope), token, { maxAge: ttl / 1000, secure: config.secure }));
     },
     async destroy(res, ctx, scope) {
       const token = parseCookies(ctx.req)[cookieName(scope)];
@@ -99,12 +100,12 @@ export async function createApp(config = loadConfig()) {
       if (now - row.last_seen > MIN) await db.prepare('UPDATE sessions SET last_seen = ? WHERE token_hash = ?').run(now, h);
       const barber = row.role === 'barber' ? await db.prepare('SELECT id, shop_id FROM barbers WHERE user_id = ?').get(row.uid) : null;
       return {
-        csrf: row.csrf, hash: h,
+        csrf: row.csrf, hash: h, impersonator: row.impersonator,
         user: { id: row.uid, role: row.role, name: row.name, email: row.email, phone: row.phone,
           mustChange: !!row.must_change_password, barberId: barber?.id ?? null,
           // The one shop an owner or barber may act on. A barber's shop is their chair's shop.
           shopId: barber?.shop_id ?? row.shop_id,
-          reminders: !!row.reminders, emailNotes: !!row.email_notes },
+          reminders: !!row.reminders, emailNotes: !!row.email_notes, support: !!row.impersonator },
       };
     },
   };
@@ -195,6 +196,12 @@ export async function createApp(config = loadConfig()) {
       if (route.opts.roles && !route.opts.roles.includes(s.user.role)) return sendJson(res, 403, { error: 'You do not have access to this.' });
       if (mutating && !safeEqual(req.headers['x-csrf-token'] || '', s.csrf)) return sendJson(res, 403, { error: 'Your session token is out of date. Reload the page.' });
       ctx.session = s; ctx.user = s.user;
+      if (s.impersonator && mutating) {
+        if (pathname === '/api/auth/password') return sendJson(res, 403, { error: 'A support session cannot change the owner\'s password.' });
+        // Written before the change runs, so even a failed attempt is on record under the admin's name.
+        await db.prepare('INSERT INTO audit (user_id, action, detail, ip) VALUES (?, ?, ?, ?)')
+          .run(s.impersonator, 'support.action', `${req.method} ${pathname} as user #${s.user.id} shop #${s.user.shopId}`, ip);
+      }
     }
     if (mutating) ctx.body = await readJson(req);
     // Owners and barbers act for one shop only: every query in their request is pinned to it, and row-level security

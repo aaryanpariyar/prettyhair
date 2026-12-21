@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { createApp, loadConfig } from './src/app.js';
+import { runBilling } from './src/billing.js';
 import { ensureAdmin, seedDemo } from './src/bootstrap.js';
 
 // Optional .env file, simple KEY=value lines. Real environment variables win.
@@ -28,6 +29,10 @@ const app = await createApp(config);
 await ensureAdmin(app.db, process.env);
 if (process.env.SEED_DEMO === '1') await seedDemo(app.db);
 app.notifier.start();
+// Invoices each subscription period once it starts. Hourly is plenty, and running twice never bills twice.
+const bill = () => runBilling(app.db).then((n) => { if (n) console.log(`Billing: made ${n} invoice(s).`); }).catch((e) => console.error('Billing', e));
+setTimeout(bill, 10_000).unref();
+setInterval(bill, 60 * 60_000).unref();
 
 app.server.listen(config.port, config.host, () => {
   console.log(`Iris Salon running on http://${config.host}:${config.port} (${config.production ? 'production' : 'development'})`);

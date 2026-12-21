@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import { dumpDb } from './backup.js';
 import { tx, slugify, PAY_METHODS } from './db.js';
 import { createNotifier } from './notify.js';
+import { registerPlatform } from './platform.js';
+import { planOf } from './billing.js';
 import { shopNow, isDate, addDays, dow, hm, toMin, utcRange } from './time.js';
 import {
   HttpError, bad, str, int, bool, email, phone, password,
@@ -400,6 +402,7 @@ export async function registerRoutes(app) {
     const set = `name=?, tagline=?, address=?, phone=?, email=?, open_min=?, close_min=?, closed_days=?, tz=?, currency=?,
        booking_days=?, cancel_hours=?, max_upcoming=?, notice=?, paused=?, remind_days=?, ref_points=?`;
     await q(`UPDATE shops SET ${set} WHERE id = ?`).run(...args, cur.id);
+    if (b.open !== undefined || b.close !== undefined || b.closedDays !== undefined) await q('UPDATE shops SET hours_set = true WHERE id = ?').run(cur.id);
     await audit(ctx, 'shop.updated', `#${cur.id} ` + JSON.stringify({ ...next, open, close, closed, tz }));
     events.emit('shop', { shopId: cur.id });
     return { shop: await shopOf(cur.id) };
@@ -1075,31 +1078,6 @@ export async function registerRoutes(app) {
     return { link: qrRow(await q('SELECT * FROM qr_links WHERE id = ?').get(x.id), s) };
   });
 
-  // ---------- what shops pay for the app: the platform's own books, never mixed into a shop's revenue ----------
-  r.add('GET', '/api/admin/billing', ADMIN, async () => ({
-    shops: (await q(`SELECT s.id, s.name, s.active,
-        COALESCE(SUM(CASE c.kind WHEN 'charge' THEN c.amount END), 0) AS charged,
-        COALESCE(SUM(CASE c.kind WHEN 'payment' THEN c.amount END), 0) AS paid,
-        COALESCE(SUM(CASE c.kind WHEN 'credit' THEN c.amount END), 0) AS credited
-      FROM shops s LEFT JOIN platform_charges c ON c.shop_id = s.id GROUP BY s.id ORDER BY s.id`).all())
-      .map((x) => ({ ...x, active: !!x.active, owed: x.charged - x.paid - x.credited })),
-    entries: await q(`SELECT c.id, c.shop_id AS "shopId", s.name AS shop, c.kind, c.amount, c.period, c.note, c.created_at AS at, u.name AS by
-      FROM platform_charges c JOIN shops s ON s.id = c.shop_id LEFT JOIN users u ON u.id = c.created_by ORDER BY c.id DESC LIMIT 200`).all(),
-  }));
-  r.add('POST', '/api/admin/billing', ADMIN, async (ctx) => {
-    const b = ctx.body;
-    const shopId = int(b.shopId, 'Shop', { min: 1 });
-    if (!await q('SELECT 1 FROM shops WHERE id = ?').get(shopId)) throw notFound('No such shop.');
-    if (!['charge', 'payment', 'credit'].includes(b.kind)) throw bad('Pick charge, payment received or credit.');
-    const amount = int(b.amount, 'Amount', { min: 1, max: 10_000_000 });
-    const period = str(b.period, 'Period', { max: 40, required: false }) || '';
-    const note = str(b.note, 'Note', { max: 160, required: false }) || '';
-    const id = Number((await q('INSERT INTO platform_charges (shop_id, kind, amount, period, note, created_by) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(shopId, b.kind, amount, period, note, ctx.user.id)).lastInsertRowid);
-    await audit(ctx, `billing.${b.kind}`, `shop ${shopId} ${amount}`);
-    return { id };
-  });
-
   // ======================= owner =======================
   shared('GET', '/api/owner/overview', OWNER, '/api/admin/today', async (ctx) => {
     const s = await ctxShop(ctx), now = shopNow(s.tz), month = now.date.slice(0, 7);
@@ -1144,8 +1122,17 @@ export async function registerRoutes(app) {
   };
   const barberRow = async (ctx, id) => mine(ctx, await q('SELECT * FROM barbers WHERE id = ?').get(int(id, 'Barber', { min: 1 })), 'Barber not found.');
 
+  // The plan's staff limit, counting everyone on the team (on leave included). Shops with no plan have no limit.
+  async function roomForStaff(shopId) {
+    const plan = await planOf(db, shopId);
+    if (plan && (await q('SELECT COUNT(*) AS n FROM barbers WHERE shop_id = ? AND removed = 0').get(shopId)).n >= plan.max_staff) {
+      throw conflict(`The ${plan.name} plan allows ${plan.max_staff} staff. Remove someone or move to a bigger plan.`);
+    }
+  }
+
   async function createBarber(ctx) {
     const s = await ctxShop(ctx);
+    await roomForStaff(s.id);
     const name = str(ctx.body.name, 'Name', { max: 40 }), bio = str(ctx.body.bio, 'Bio', { max: 160, required: false });
     const active = ctx.body.active !== undefined ? (bool(ctx.body.active) ? 1 : 0) : 1;
     const uid = ctx.body.email ? await makeLogin(ctx, 'barber', name, ctx.body.email, ctx.body.password, '', s.id) : null;
@@ -1197,6 +1184,7 @@ export async function registerRoutes(app) {
 
   async function restoreBarber(ctx) {
     const b = await barberRow(ctx, ctx.params.id);
+    if (b.removed) await roomForStaff(b.shop_id);
     await q('UPDATE barbers SET removed = 0, active = 0 WHERE id = ?').run(b.id);
     await audit(ctx, 'barber.restored', `#${b.id} ${b.name}`);
     events.emit('shop', { shopId: b.shop_id });
@@ -1724,29 +1712,6 @@ export async function registerRoutes(app) {
     return slug;
   }
 
-  r.add('POST', '/api/admin/shops', ADMIN, async (ctx) => {
-    const name = str(ctx.body.name, 'Shop name', { max: 60 });
-    const slug = await shopSlug(ctx.body.slug, name);
-    // A new shop starts with the same hours, clock and rules as the first shop, and an empty menu.
-    const base = await shopOf(await defaultShopId());
-    const id = Number((await q(`INSERT INTO shops (slug, name, open_min, close_min, closed_days, tz, currency, step_min, booking_days, cancel_hours, max_upcoming, remind_days, ref_points)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(slug, name, base.open, base.close, JSON.stringify(base.closedDays), base.tz, base.currency, base.step,
-      base.bookingDays, base.cancelHours, base.maxUpcoming, base.remindDays, base.refPoints)).lastInsertRowid);
-    await audit(ctx, 'shop.created', `#${id} ${slug}`);
-    return { id, slug };
-  });
-
-  r.add('PATCH', '/api/admin/shops/:id', ADMIN, async (ctx) => {
-    const s = await shopOf(int(ctx.params.id, 'Shop', { min: 1 }));
-    const name = ctx.body.name !== undefined ? str(ctx.body.name, 'Shop name', { max: 60 }) : s.name;
-    const slug = ctx.body.slug !== undefined ? await shopSlug(ctx.body.slug, name, s.id) : s.slug;
-    const active = ctx.body.active !== undefined ? bool(ctx.body.active) : s.active;
-    if (!active && s.active && (await activeShopIds()).length <= 1) throw conflict('Keep at least one shop open.');
-    await q('UPDATE shops SET name = ?, slug = ?, active = ? WHERE id = ?').run(name, slug, active ? 1 : 0, s.id);
-    await audit(ctx, 'shop.changed', `#${s.id} ${slug} active=${active}`);
-    events.emit('shop', { shopId: s.id });
-    return { ok: true };
-  });
 
 
   r.add('POST', '/api/admin/backup', ADMIN, async (ctx) => {
@@ -1756,4 +1721,6 @@ export async function registerRoutes(app) {
     await audit(ctx, 'backup.created', name);
     return { file: name };
   });
+
+  await registerPlatform(app, { q, audit, makeLogin, shopSlug, shopOf, activeShopIds, events, rate });
 }

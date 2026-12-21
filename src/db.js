@@ -10,7 +10,12 @@ import pg from 'pg';
 const MIGRATIONS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'migrations');
 export const APP_ROLE = 'bookflow_app';
 export const SHOP_TABLES = ['barbers', 'services', 'rewards', 'promos', 'bookings', 'blocks', 'busy', 'redemptions', 'points',
-  'gift_cards', 'gift_moves', 'waitlist', 'events', 'qr_links', 'payments', 'platform_charges'];
+  'gift_cards', 'gift_moves', 'waitlist', 'events', 'qr_links', 'payments', 'subscriptions', 'invoices', 'invoice_lines', 'platform_payments'];
+// Shops that come from before plans existed (the SQLite copy, the demo seed) keep every feature and are not invoiced
+// until the admin sets their billing start. Their hours have been in use, so they count as set.
+export const ADOPT_SHOPS = `UPDATE shops SET hours_set = true;
+  INSERT INTO subscriptions (shop_id, plan_id, status) SELECT s.id, p.id, 'active' FROM shops s, plans p
+  WHERE p.code = 'pro' AND NOT EXISTS (SELECT 1 FROM subscriptions x WHERE x.shop_id = s.id)`;
 export const PAY_STATUSES = ['unknown', 'unpaid', 'partially_paid', 'paid', 'partially_refunded', 'refunded'];
 export const PAY_METHODS = ['cash', 'card', 'esewa', 'khalti', 'fonepay', 'bank', 'gift_card', 'other'];
 export const SOURCES = ['unknown', 'online', 'walk_in', 'phone', 'staff'];
@@ -28,7 +33,7 @@ const PARSERS = {
 const types = { getTypeParser: (oid, format) => PARSERS[oid] || pg.types.getTypeParser(oid, format) };
 
 // Tables without an integer id column. INSERTs into any other table return the new id, like SQLite's lastInsertRowid.
-const NO_ID = new Set(['sessions', 'kv', 'notify_log', 'schema_migrations']);
+const NO_ID = new Set(['sessions', 'kv', 'notify_log', 'schema_migrations', 'subscriptions', 'platform']);
 const cache = new Map();
 // SQLite-style ? placeholders become $1, $2... (never inside quoted strings).
 function toPg(sql) {
@@ -194,5 +199,6 @@ async function seedShop(db) {
     await r.run('Free beard trim', 150);
     await r.run('Free haircut', 300);
     await r.run('Free haircut and beard', 500);
+    await db.exec(ADOPT_SHOPS);
   });
 }

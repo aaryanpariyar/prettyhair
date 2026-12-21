@@ -703,7 +703,9 @@ function bell() {
   $('#logout').addEventListener('click', async () => { try { await forgetDevice(); await api('POST', '/api/auth/logout'); } finally { location.replace('/'); } });
   addEventListener('hashchange', route);
   route();
-  if (me.mustChange) forcePassword();
+  // A support session from the platform admin: say so on every screen, and leave the owner's password alone.
+  if (me.support) document.body.insertAdjacentHTML('afterbegin', '<p class="notice center" role="status">Support session: BookFlow staff signed in as this business. Every change is logged.</p>');
+  else if (me.mustChange) forcePassword();
   live();
   // Keep "passed" times honest when the page stays open.
   setInterval(() => { if (document.hidden) return; if (view === 'book' && !bookBusy) loadSlots(true).catch(() => {}); }, 60_000);

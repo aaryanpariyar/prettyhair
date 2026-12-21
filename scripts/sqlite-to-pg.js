@@ -14,11 +14,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import { openDb as openSqlite } from './lib/sqlite-db.js';
-import { runMigrations } from '../src/db.js';
+import { runMigrations, ADOPT_SHOPS } from '../src/db.js';
 
 // Parents before children, so foreign keys hold at every step.
 const TABLES = ['shops', 'users', 'sessions', 'barbers', 'services', 'rewards', 'promos', 'bookings', 'blocks', 'redemptions', 'points',
-  'audit', 'gift_cards', 'gift_moves', 'waitlist', 'kv', 'push_subs', 'notifications', 'notify_log', 'events', 'qr_links', 'payments', 'platform_charges'];
+  'audit', 'gift_cards', 'gift_moves', 'waitlist', 'kv', 'push_subs', 'notifications', 'notify_log', 'events', 'qr_links', 'payments'];
 
 // Figures compared per shop between the two databases. Each query runs unchanged on SQLite and PostgreSQL.
 const CHECKS = {
@@ -26,7 +26,6 @@ const CHECKS = {
   payments: 'SELECT shop_id AS s, kind AS k, COUNT(*) AS n, SUM(amount) AS a FROM payments GROUP BY shop_id, kind',
   points: 'SELECT shop_id AS s, kind AS k, COUNT(*) AS n, SUM(delta) AS a FROM points GROUP BY shop_id, kind',
   gift_cards: 'SELECT shop_id AS s, active AS k, COUNT(*) AS n, SUM(amount) AS a, SUM(balance) AS b FROM gift_cards GROUP BY shop_id, active',
-  platform_charges: 'SELECT shop_id AS s, kind AS k, COUNT(*) AS n, SUM(amount) AS a FROM platform_charges GROUP BY shop_id, kind',
   redemptions: 'SELECT shop_id AS s, status AS k, COUNT(*) AS n, SUM(cost) AS a FROM redemptions GROUP BY shop_id, status',
 };
 
@@ -101,6 +100,7 @@ export async function copy(file, url, { log = console.log } = {}) {
         [h.shop_id, h.barber_id, h.date, h.start_min, h.end_min, h.tz, h.booking_id, h.block_id]);
       }
       log(`${'busy (from slots)'.padEnd(17)} ${held.length}`);
+      await c.query(ADOPT_SHOPS);
       const problems = await compare(lite, c);
       if (problems.length) throw new Error('The copy does not match, so nothing was kept:\n' + problems.join('\n'));
       await c.query('COMMIT');

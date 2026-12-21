@@ -38,7 +38,11 @@ before(async () => {
   await q("INSERT INTO events (shop_id, name) VALUES (?, 'shop_viewed')").run(B);
   await q("INSERT INTO qr_links (shop_id, label, code) VALUES (?, 'Door', 'door')").run(B);
   await q("INSERT INTO payments (shop_id, booking_id, kind, amount, method) VALUES (?, ?, 'payment', 800, 'cash')").run(B, bk);
-  await q("INSERT INTO platform_charges (shop_id, kind, amount) VALUES (?, 'charge', 1699)").run(B);
+  await q("INSERT INTO subscriptions (shop_id, plan_id) SELECT ?, id FROM plans WHERE code = 'starter'").run(B);
+  const inv = await id(`INSERT INTO invoices (shop_id, number, kind, issued_on, due_on, subtotal_paisa, total_paisa)
+    VALUES (?, 'BF-TEST-B', 'oneoff', '2030-01-01', '2030-01-08', 60000, 60000)`, B);
+  await q("INSERT INTO invoice_lines (invoice_id, shop_id, description, qty, unit_paisa, amount_paisa) VALUES (?, ?, 'SMS', 1, 60000, 60000)").run(inv, B);
+  await q("INSERT INTO platform_payments (shop_id, invoice_id, amount_paisa, method, paid_on) VALUES (?, ?, 60000, 'cash', '2030-01-02')").run(B, inv);
 });
 after(async () => { await stop(app); await dropDbs(); });
 
