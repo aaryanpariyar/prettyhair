@@ -3,21 +3,22 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createApp } from '../src/app.js';
+import { testConfig, stop, dropDbs } from './helpers.js';
 import { hashPassword } from '../src/security.js';
 import { shopNow, addDays, dow } from '../src/time.js';
 
 let app, base;
-const cfg = { port: 0, host: '127.0.0.1', dbFile: ':memory:', publicDir: path.resolve('public'), secure: false, trustProxy: false, origin: '', production: false, rateFactor: 100 };
+const cfg = await testConfig();
 
 before(async () => {
-  app = createApp(cfg);
+  app = await createApp(cfg);
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${app.server.address().port}`;
-  const add = async (role, email) => app.db.prepare('INSERT INTO users (role, name, email, phone, password_hash) VALUES (?, ?, ?, ?, ?)').run(role, role + ' user', email, '9800000000', await hashPassword('correct-horse-1'));
+  const add = async (role, email) => await app.db.prepare('INSERT INTO users (role, name, email, phone, password_hash) VALUES (?, ?, ?, ?, ?)').run(role, role + ' user', email, '9800000000', await hashPassword('correct-horse-1'));
   await add('admin', 'admin@g.local');
   await add('owner', 'owner@g.local');
 });
-after(() => { app.server.close(); app.server.closeAllConnections?.(); });
+after(async () => { await stop(app); await dropDbs(); });
 
 function client() {
   let cookie = '', csrf = '';
@@ -38,9 +39,9 @@ function client() {
 }
 const today = () => shopNow('Asia/Kathmandu').date;
 const tomorrow = () => addDays(today(), 1);
-const uidOf = (email) => app.db.prepare('SELECT id FROM users WHERE email = ?').get(email).id;
-const pastVisit = (uid, ref, price = 500) => Number(app.db.prepare(`INSERT INTO bookings (ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points)
-  VALUES (?, ?, 1, 1, 'Haircut', ?, 540, 30, ?, 40)`).run(ref, uid, addDays(today(), -1), price).lastInsertRowid);
+const uidOf = async (email) => (await app.db.prepare('SELECT id FROM users WHERE email = ?').get(email)).id;
+const pastVisit = async (uid, ref, price = 500) => Number((await app.db.prepare(`INSERT INTO bookings (shop_id, ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points)
+  VALUES (1, ?, ?, 1, 1, 'Haircut', ?, 540, 30, ?, 40)`).run(ref, uid, addDays(today(), -1), price)).lastInsertRowid);
 
 test('an automatic deal lowers the price only inside its window, and shows publicly', async () => {
   const owner = client(); await owner.login('owner@g.local');
@@ -98,15 +99,15 @@ test('referrals: both get points once, after the friend\'s first finished visit'
   assert.equal((await a.call('GET', '/api/my/summary')).data.referral.joined, 1);
 
   const owner = client(); await owner.login('owner@g.local');
-  const v1 = pastVisit(uidOf('ref-b@g.local'), 'REF001');
+  const v1 = await pastVisit(await uidOf('ref-b@g.local'), 'REF001');
   const done = await owner.call('POST', `/api/bookings/${v1}/status`, { status: 'completed' });
   assert.equal(done.data.referral, 100);
   assert.equal((await a.call('GET', '/api/my/summary')).data.points.balance, 100);
   assert.equal((await b.call('GET', '/api/my/summary')).data.points.balance, 140, 'visit points plus welcome bonus');
-  const v2 = pastVisit(uidOf('ref-b@g.local'), 'REF002');
+  const v2 = await pastVisit(await uidOf('ref-b@g.local'), 'REF002');
   await owner.call('POST', `/api/bookings/${v2}/status`, { status: 'completed' });
   assert.equal((await a.call('GET', '/api/my/summary')).data.points.balance, 100, 'paid only once');
-  const note = app.db.prepare('SELECT title FROM notifications WHERE user_id = ? ORDER BY id DESC').get(uidOf('ref-a@g.local'));
+  const note = await app.db.prepare('SELECT title FROM notifications WHERE user_id = ? ORDER BY id DESC').get(await uidOf('ref-a@g.local'));
   assert.match(note.title, /thanks for the invite/);
 });
 
@@ -121,9 +122,9 @@ test('waitlist: a cancellation pings the people waiting for that day', async () 
   const other = client(); await other.register('canceller@g.local');
   const bk = await other.call('POST', '/api/bookings', { barberId: 1, serviceId: 1, date: day, start: 600 });
   assert.equal(bk.status, 200);
-  assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ?').get(uidOf('wait@g.local')).n, 0, 'a new booking does not ping');
+  assert.equal((await app.db.prepare('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ?').get(await uidOf('wait@g.local'))).n, 0, 'a new booking does not ping');
   assert.equal((await other.call('POST', `/api/bookings/${bk.data.booking.id}/cancel`)).status, 200);
-  const n = app.db.prepare('SELECT title, url FROM notifications WHERE user_id = ?').get(uidOf('wait@g.local'));
+  const n = await app.db.prepare('SELECT title, url FROM notifications WHERE user_id = ?').get(await uidOf('wait@g.local'));
   assert.match(n.title, /chair just opened/);
   assert.equal(n.url, `/app#book?b=1&s=1&d=${day}`);
   const w = (await waiter.call('GET', '/api/my/summary')).data.waitlist[0];
@@ -158,9 +159,9 @@ test('gift cards: sold, checked publicly, spent, never below zero, cancelled', a
 
 test('money report counts what was actually paid, and admin sees it too', async () => {
   const owner = client(); await owner.login('owner@g.local');
-  const uid = uidOf('gift@g.local');
-  const bid = pastVisit(uid, 'REP001', 500);
-  app.db.prepare('UPDATE bookings SET price = 400, list_price = 500, discount = 100 WHERE id = ?').run(bid);
+  const uid = await uidOf('gift@g.local');
+  const bid = await pastVisit(uid, 'REP001', 500);
+  await app.db.prepare('UPDATE bookings SET price = 400, list_price = 500, discount = 100 WHERE id = ?').run(bid);
   await owner.call('POST', `/api/bookings/${bid}/status`, { status: 'completed' });
   const month = addDays(today(), -1).slice(0, 7), paidMonth = today().slice(0, 7);
   const before = (await owner.call('GET', `/api/owner/report?month=${paidMonth}`)).data.totals.revenue;

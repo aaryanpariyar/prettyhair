@@ -11,7 +11,20 @@ if (fs.existsSync('.env')) {
 }
 
 const config = loadConfig();
-const app = createApp(config);
+// One-time move from SQLite: copy the old database into PostgreSQL before anything else touches it. An old database
+// left on disk with no IMPORT_SQLITE stops the start, so live data is never silently left behind for an empty shop.
+const importFile = process.env.IMPORT_SQLITE || '', oldFile = process.env.DB_FILE || '/data/barber.db';
+if (importFile && importFile !== 'skip') {
+  const { importOnce } = await import('./scripts/sqlite-to-pg.js');
+  await importOnce(importFile, config.databaseUrl);
+} else if (!importFile && fs.existsSync(oldFile)) {
+  const { pgIsEmpty } = await import('./scripts/sqlite-to-pg.js');
+  if (await pgIsEmpty(config.databaseUrl)) {
+    console.error(`Found the old SQLite database at ${oldFile}, and PostgreSQL is empty. Set IMPORT_SQLITE=${oldFile} to copy it across, or IMPORT_SQLITE=skip to start with an empty database.`);
+    process.exit(1);
+  }
+}
+const app = await createApp(config);
 await ensureAdmin(app.db, process.env);
 if (process.env.SEED_DEMO === '1') await seedDemo(app.db);
 app.notifier.start();
@@ -22,6 +35,6 @@ app.server.listen(config.port, config.host, () => {
   if (config.production && !config.origin) console.warn('WARNING: PUBLIC_ORIGIN is not set. Set it to your https address.');
 });
 
-const stop = () => { app.server.close(() => { app.db.close(); process.exit(0); }); setTimeout(() => process.exit(0), 5000).unref(); };
+const stop = () => { app.server.close(() => { app.db.close().finally(() => process.exit(0)); }); setTimeout(() => process.exit(0), 5000).unref(); };
 process.on('SIGTERM', stop);
 process.on('SIGINT', stop);

@@ -23,7 +23,9 @@ export function loadConfig(env = process.env) {
   return {
     port: Number(env.PORT || 3000),
     host: env.HOST || '127.0.0.1',
-    dbFile: env.DB_FILE || path.resolve('data', 'barber.db'),
+    databaseUrl: env.DATABASE_URL || '',
+    // Where admin-made backups are written (pg_dump files).
+    backupDir: env.BACKUP_DIR || path.resolve('data', 'backups'),
     publicDir: path.resolve(env.PUBLIC_DIR || 'public'),
     secure: env.COOKIE_SECURE ? env.COOKIE_SECURE === '1' || env.COOKIE_SECURE === 'true' : production,
     trustProxy: env.TRUST_PROXY === '1' || env.TRUST_PROXY === 'true',
@@ -63,39 +65,39 @@ function notFound(res, pathname) {
   res.end('<!doctype html><meta charset="utf-8"><title>Not found</title><p>Page not found. <a href="/">Go home</a></p>');
 }
 
-export function createApp(config = loadConfig()) {
-  const db = openDb(config.dbFile);
+export async function createApp(config = loadConfig()) {
+  const db = await openDb(config.databaseUrl);
   const router = new Router();
   const limiter = new RateLimiter();
   const events = new Events();
   const cookieName = (scope) => (config.secure ? '__Host-' : '') + SESSION[scope].cookie;
 
   const sessions = {
-    create(res, user, scope, req, ip) {
+    async create(res, user, scope, req, ip) {
       const token = newToken(), now = Date.now(), s = SESSION[scope];
-      db.prepare(`INSERT INTO sessions (token_hash, user_id, scope, csrf, created_at, last_seen, expires_at, ip, user_agent)
+      await db.prepare(`INSERT INTO sessions (token_hash, user_id, scope, csrf, created_at, last_seen, expires_at, ip, user_agent)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(sha256(token), user.id, scope, newToken(), now, now, now + s.absolute,
         ip, String(req.headers['user-agent'] || '').slice(0, 200));
       res.setHeader('Set-Cookie', cookie(cookieName(scope), token, { maxAge: s.absolute / 1000, secure: config.secure }));
     },
-    destroy(res, ctx, scope) {
+    async destroy(res, ctx, scope) {
       const token = parseCookies(ctx.req)[cookieName(scope)];
-      if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha256(token));
+      if (token) await db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha256(token));
       res.setHeader('Set-Cookie', cookie(cookieName(scope), '', { maxAge: 0, secure: config.secure }));
     },
-    load(req, scope) {
+    async load(req, scope) {
       const token = parseCookies(req)[cookieName(scope)];
       if (!token || token.length > 100) return null;
       const h = sha256(token), now = Date.now(), s = SESSION[scope];
-      const row = db.prepare(`SELECT s.*, u.id AS uid, u.role, u.name, u.email, u.phone, u.active, u.must_change_password, u.reminders, u.email_notes, u.shop_id
+      const row = await db.prepare(`SELECT s.*, u.id AS uid, u.role, u.name, u.email, u.phone, u.active, u.must_change_password, u.reminders, u.email_notes, u.shop_id
         FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.scope = ?`).get(h, scope);
       if (!row) return null;
       if (row.expires_at < now || row.last_seen + s.idle < now || !row.active || !s.roles.includes(row.role)) {
-        db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(h);
+        await db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(h);
         return null;
       }
-      if (now - row.last_seen > MIN) db.prepare('UPDATE sessions SET last_seen = ? WHERE token_hash = ?').run(now, h);
-      const barber = row.role === 'barber' ? db.prepare('SELECT id, shop_id FROM barbers WHERE user_id = ?').get(row.uid) : null;
+      if (now - row.last_seen > MIN) await db.prepare('UPDATE sessions SET last_seen = ? WHERE token_hash = ?').run(now, h);
+      const barber = row.role === 'barber' ? await db.prepare('SELECT id, shop_id FROM barbers WHERE user_id = ?').get(row.uid) : null;
       return {
         csrf: row.csrf, hash: h,
         user: { id: row.uid, role: row.role, name: row.name, email: row.email, phone: row.phone,
@@ -107,7 +109,7 @@ export function createApp(config = loadConfig()) {
     },
   };
 
-  setInterval(() => db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now()), HOUR).unref();
+  setInterval(() => db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now()).catch((e) => console.error('Session cleanup', e.message)), HOUR).unref();
 
   const clientIp = (req) => {
     if (config.trustProxy) {
@@ -146,7 +148,7 @@ export function createApp(config = loadConfig()) {
   }
 
   const app = { db, router, limiter, events, sessions, config };
-  registerRoutes(app);
+  await registerRoutes(app);
 
   async function handle(req, res) {
     securityHeaders(res, config);
@@ -188,14 +190,17 @@ export function createApp(config = loadConfig()) {
 
     const ctx = { req, res, ip, params, query: url.searchParams, body: {}, user: null, session: null, app };
     if (route.opts.auth) {
-      const s = sessions.load(req, route.opts.auth);
+      const s = await sessions.load(req, route.opts.auth);
       if (!s) return sendJson(res, 401, { error: 'Please sign in.' });
       if (route.opts.roles && !route.opts.roles.includes(s.user.role)) return sendJson(res, 403, { error: 'You do not have access to this.' });
       if (mutating && !safeEqual(req.headers['x-csrf-token'] || '', s.csrf)) return sendJson(res, 403, { error: 'Your session token is out of date. Reload the page.' });
       ctx.session = s; ctx.user = s.user;
     }
     if (mutating) ctx.body = await readJson(req);
-    const out = await route.handler(ctx);
+    // Owners and barbers act for one shop only: every query in their request is pinned to it, and row-level security
+    // in the database refuses rows from any other shop. Everyone else (admin, customers, visitors) may span shops.
+    const shop = ctx.user && (ctx.user.role === 'owner' || ctx.user.role === 'barber') ? ctx.user.shopId : null;
+    const out = await db.scope(shop, () => route.handler(ctx));
     if (!res.headersSent) sendJson(res, 200, out ?? { ok: true });
   }
 
@@ -206,6 +211,8 @@ export function createApp(config = loadConfig()) {
         if (e.extra?.retryAfter) res.setHeader('Retry-After', e.extra.retryAfter);
         return sendJson(res, e.status, { error: e.message });
       }
+      // Two requests creating the same unique thing at once (an email, a code): the database kept one.
+      if (e.code === '23505') return sendJson(res, 409, { error: 'That was just taken. Please try again.' });
       console.error(new Date().toISOString(), req.method, req.url, e);
       sendJson(res, 500, { error: 'Something went wrong on our side. Please try again.' });
     });

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { createApp } from '../src/app.js';
+import { testConfig, stop, dropDbs } from './helpers.js';
 import { encryptPush, validPushEndpoint } from '../src/notify.js';
 import { hashPassword } from '../src/security.js';
 import { shopNow, addDays } from '../src/time.js';
@@ -36,15 +37,15 @@ test('only real push services are accepted as endpoints', () => {
 
 let app, base, barberUid, custUid;
 before(async () => {
-  app = createApp({ port: 0, host: '127.0.0.1', dbFile: ':memory:', publicDir: path.resolve('public'), secure: false, trustProxy: false, origin: '', production: false, rateFactor: 100 });
+  app = await createApp(await testConfig());
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${app.server.address().port}`;
-  const add = async (role, email) => Number(app.db.prepare('INSERT INTO users (role, name, email, phone, password_hash) VALUES (?, ?, ?, ?, ?)').run(role, role === 'customer' ? 'Aarav Sharma' : role + ' user', email, '9800000000', await hashPassword('correct-horse-1')).lastInsertRowid);
+  const add = async (role, email) => Number((await app.db.prepare('INSERT INTO users (role, name, email, phone, password_hash) VALUES (?, ?, ?, ?, ?)').run(role, role === 'customer' ? 'Aarav Sharma' : role + ' user', email, '9800000000', await hashPassword('correct-horse-1'))).lastInsertRowid);
   barberUid = await add('barber', 'barber@n.local');
   custUid = await add('customer', 'cust@n.local');
-  app.db.prepare('UPDATE barbers SET user_id = ? WHERE id = 1').run(barberUid);
+  await app.db.prepare('UPDATE barbers SET user_id = ? WHERE id = 1').run(barberUid);
 });
-after(() => { app.server.close(); app.server.closeAllConnections?.(); });
+after(async () => { await stop(app); await dropDbs(); });
 
 async function login(email) {
   let cookie = '';
@@ -78,38 +79,38 @@ test('push subscriptions refuse unknown hosts', async () => {
   assert.equal((await c('POST', '/api/push/subscribe', { endpoint: 'https://internal.example/hook', keys })).status, 400);
   assert.equal((await c('POST', '/api/push/subscribe', { endpoint: 'https://fcm.googleapis.com/fcm/send/test123', keys })).status, 200);
   assert.equal((await c('POST', '/api/push/unsubscribe', { endpoint: 'https://fcm.googleapis.com/fcm/send/test123' })).status, 200);
-  assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM push_subs').get().n, 0);
+  assert.equal((await app.db.prepare('SELECT COUNT(*) AS n FROM push_subs').get()).n, 0);
 });
 
 test('haircut reminder comes once, after the set number of days, and can be turned off', async () => {
   // 12:00 in Kathmandu on a fixed day.
   const at = new Date('2027-03-10T06:15:00Z'), today = shopNow('Asia/Kathmandu', at).date;
-  app.db.prepare(`INSERT INTO bookings (ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points, status)
-    VALUES ('OLD001', ?, 1, 1, 'Haircut', ?, 600, 30, 500, 40, 'completed')`).run(custUid, addDays(today, -21));
-  const count = () => app.db.prepare("SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND title LIKE 'Time for a fresh cut%'").get(custUid).n;
-  app.notifier.tick(new Date('2027-03-10T00:15:00Z')); // 06:00 local: too early, nothing sent
-  assert.equal(count(), 0);
-  app.notifier.tick(at);
-  assert.equal(count(), 1);
-  const msg = app.db.prepare("SELECT body FROM notifications WHERE user_id = ? AND title LIKE 'Time for a fresh cut%'").get(custUid).body;
+  await app.db.prepare(`INSERT INTO bookings (shop_id, ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points, status)
+    VALUES (1, 'OLD001', ?, 1, 1, 'Haircut', ?, 600, 30, 500, 40, 'completed')`).run(custUid, addDays(today, -21));
+  const count = async () => (await app.db.prepare("SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND title LIKE 'Time for a fresh cut%'").get(custUid)).n;
+  await app.notifier.tick(new Date('2027-03-10T00:15:00Z')); // 06:00 local: too early, nothing sent
+  assert.equal(await count(), 0);
+  await app.notifier.tick(at);
+  assert.equal(await count(), 1);
+  const msg = (await app.db.prepare("SELECT body FROM notifications WHERE user_id = ? AND title LIKE 'Time for a fresh cut%'").get(custUid)).body;
   assert.ok(!msg.includes('{'), 'placeholders are filled: ' + msg);
-  app.notifier.tick(at);
-  assert.equal(count(), 1, 'never sent twice');
+  await app.notifier.tick(at);
+  assert.equal(await count(), 1, 'never sent twice');
   // Unsubscribe link from the email turns reminders off.
   const t = app.notifier.unsubToken(custUid);
   assert.equal((await fetch(`${base}/api/unsubscribe?u=${custUid}&t=${'x'.repeat(32)}`)).status, 400);
   assert.equal((await fetch(`${base}/api/unsubscribe?u=${custUid}&t=${t}`)).status, 200);
-  assert.equal(app.db.prepare('SELECT reminders FROM users WHERE id = ?').get(custUid).reminders, 0);
+  assert.equal((await app.db.prepare('SELECT reminders FROM users WHERE id = ?').get(custUid)).reminders, 0);
 });
 
-test('barber gets a heads-up shortly before a cut', () => {
+test('barber gets a heads-up shortly before a cut', async () => {
   const at = new Date('2027-03-11T06:15:00Z'), today = shopNow('Asia/Kathmandu', at).date; // 12:00 local
-  const id = Number(app.db.prepare(`INSERT INTO bookings (ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points)
-    VALUES ('SOON01', ?, 1, 1, 'Haircut', ?, 730, 30, 500, 40)`).run(custUid, today).lastInsertRowid);
-  app.notifier.tick(at);
-  app.notifier.tick(at);
-  const rows = app.db.prepare("SELECT title FROM notifications WHERE user_id = ? AND title LIKE 'Next up at 12:10%'").all(barberUid);
+  const id = Number((await app.db.prepare(`INSERT INTO bookings (shop_id, ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points)
+    VALUES (1, 'SOON01', ?, 1, 1, 'Haircut', ?, 730, 30, 500, 40)`).run(custUid, today)).lastInsertRowid);
+  await app.notifier.tick(at);
+  await app.notifier.tick(at);
+  const rows = await app.db.prepare("SELECT title FROM notifications WHERE user_id = ? AND title LIKE 'Next up at 12:10%'").all(barberUid);
   assert.equal(rows.length, 1);
-  assert.ok(app.db.prepare("SELECT 1 FROM notifications WHERE user_id = ? AND title LIKE 'Today: 1 cut%'").get(barberUid), 'morning summary');
+  assert.ok(await app.db.prepare("SELECT 1 FROM notifications WHERE user_id = ? AND title LIKE 'Today: 1 cut%'").get(barberUid), 'morning summary');
   assert.ok(id > 0);
 });

@@ -1,467 +1,198 @@
-import { DatabaseSync } from 'node:sqlite';
+// PostgreSQL access. Keeps the small prepare(sql).get/all/run shape the app was written against (now async),
+// applies the SQL files in migrations/ once each, and tells the database which shop each query acts for, so
+// row-level security can refuse rows from other shops.
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import pg from 'pg';
 
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS users (
-  id            INTEGER PRIMARY KEY,
-  role          TEXT NOT NULL CHECK (role IN ('admin','owner','barber','customer')),
-  name          TEXT NOT NULL,
-  email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
-  phone         TEXT NOT NULL DEFAULT '',
-  password_hash TEXT NOT NULL,
-  active        INTEGER NOT NULL DEFAULT 1,
-  failed_logins INTEGER NOT NULL DEFAULT 0,
-  locked_until  INTEGER NOT NULL DEFAULT 0,
-  must_change_password INTEGER NOT NULL DEFAULT 0,
-  created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  last_login_at TEXT
-);
-
-CREATE TABLE IF NOT EXISTS sessions (
-  token_hash  TEXT PRIMARY KEY,
-  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  scope       TEXT NOT NULL CHECK (scope IN ('app','admin')),
-  csrf        TEXT NOT NULL,
-  created_at  INTEGER NOT NULL,
-  last_seen   INTEGER NOT NULL,
-  expires_at  INTEGER NOT NULL,
-  ip          TEXT NOT NULL DEFAULT '',
-  user_agent  TEXT NOT NULL DEFAULT ''
-);
-CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
-
-CREATE TABLE IF NOT EXISTS shop (
-  id           INTEGER PRIMARY KEY CHECK (id = 1),
-  name         TEXT NOT NULL,
-  tagline      TEXT NOT NULL DEFAULT '',
-  address      TEXT NOT NULL DEFAULT '',
-  phone        TEXT NOT NULL DEFAULT '',
-  email        TEXT NOT NULL DEFAULT '',
-  open_min     INTEGER NOT NULL,
-  close_min    INTEGER NOT NULL,
-  closed_days  TEXT NOT NULL DEFAULT '[]',
-  tz           TEXT NOT NULL,
-  currency     TEXT NOT NULL DEFAULT 'Rs',
-  step_min     INTEGER NOT NULL DEFAULT 30,
-  booking_days INTEGER NOT NULL DEFAULT 21,
-  cancel_hours INTEGER NOT NULL DEFAULT 1,
-  max_upcoming INTEGER NOT NULL DEFAULT 3,
-  notice       TEXT NOT NULL DEFAULT '',
-  paused       INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE IF NOT EXISTS barbers (
-  id      INTEGER PRIMARY KEY,
-  user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE SET NULL,
-  name    TEXT NOT NULL,
-  bio     TEXT NOT NULL DEFAULT '',
-  active  INTEGER NOT NULL DEFAULT 1,
-  sort    INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE IF NOT EXISTS services (
-  id     INTEGER PRIMARY KEY,
-  name   TEXT NOT NULL,
-  blurb  TEXT NOT NULL DEFAULT '',
-  mins   INTEGER NOT NULL,
-  price  INTEGER NOT NULL,
-  points INTEGER NOT NULL DEFAULT 0,
-  active INTEGER NOT NULL DEFAULT 1,
-  sort   INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE IF NOT EXISTS rewards (
-  id     INTEGER PRIMARY KEY,
-  name   TEXT NOT NULL,
-  cost   INTEGER NOT NULL CHECK (cost > 0),
-  active INTEGER NOT NULL DEFAULT 1
-);
-
-CREATE TABLE IF NOT EXISTS bookings (
-  id          INTEGER PRIMARY KEY,
-  ref         TEXT NOT NULL UNIQUE,
-  customer_id INTEGER NOT NULL REFERENCES users(id),
-  barber_id   INTEGER NOT NULL REFERENCES barbers(id),
-  service_id  INTEGER NOT NULL REFERENCES services(id),
-  service     TEXT NOT NULL,
-  date        TEXT NOT NULL,
-  start_min   INTEGER NOT NULL,
-  mins        INTEGER NOT NULL,
-  price       INTEGER NOT NULL,
-  points      INTEGER NOT NULL,
-  note        TEXT NOT NULL DEFAULT '',
-  status      TEXT NOT NULL DEFAULT 'booked' CHECK (status IN ('booked','completed','noshow','cancelled')),
-  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-);
-CREATE INDEX IF NOT EXISTS bookings_day ON bookings(date, barber_id);
-CREATE INDEX IF NOT EXISTS bookings_customer ON bookings(customer_id);
-
--- One row per barber per time step. The primary key is what makes double booking impossible.
-CREATE TABLE IF NOT EXISTS slots (
-  barber_id  INTEGER NOT NULL REFERENCES barbers(id),
-  date       TEXT NOT NULL,
-  minute     INTEGER NOT NULL,
-  booking_id INTEGER REFERENCES bookings(id) ON DELETE CASCADE,
-  block_id   INTEGER REFERENCES blocks(id) ON DELETE CASCADE,
-  PRIMARY KEY (barber_id, date, minute)
-);
-
-CREATE TABLE IF NOT EXISTS blocks (
-  id         INTEGER PRIMARY KEY,
-  barber_id  INTEGER NOT NULL REFERENCES barbers(id),
-  date       TEXT NOT NULL,
-  start_min  INTEGER NOT NULL,
-  mins       INTEGER NOT NULL,
-  reason     TEXT NOT NULL DEFAULT '',
-  created_by INTEGER REFERENCES users(id)
-);
-
-CREATE TABLE IF NOT EXISTS points (
-  id            INTEGER PRIMARY KEY,
-  customer_id   INTEGER NOT NULL REFERENCES users(id),
-  delta         INTEGER NOT NULL,
-  kind          TEXT NOT NULL CHECK (kind IN ('visit','redeem','adjust')),
-  label         TEXT NOT NULL,
-  booking_id    INTEGER UNIQUE REFERENCES bookings(id),
-  redemption_id INTEGER UNIQUE REFERENCES redemptions(id),
-  created_by    INTEGER REFERENCES users(id),
-  created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-);
-CREATE INDEX IF NOT EXISTS points_customer ON points(customer_id);
-
-CREATE TABLE IF NOT EXISTS redemptions (
-  id          INTEGER PRIMARY KEY,
-  code        TEXT NOT NULL UNIQUE,
-  customer_id INTEGER NOT NULL REFERENCES users(id),
-  reward_id   INTEGER NOT NULL REFERENCES rewards(id),
-  reward      TEXT NOT NULL,
-  cost        INTEGER NOT NULL,
-  status      TEXT NOT NULL DEFAULT 'asked' CHECK (status IN ('asked','granted','rejected','cancelled')),
-  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  decided_by  INTEGER REFERENCES users(id),
-  decided_at  TEXT
-);
-
-CREATE TABLE IF NOT EXISTS audit (
-  id         INTEGER PRIMARY KEY,
-  user_id    INTEGER,
-  action     TEXT NOT NULL,
-  detail     TEXT NOT NULL DEFAULT '',
-  ip         TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-);
-CREATE INDEX IF NOT EXISTS audit_time ON audit(created_at);
-`;
-
-export function openDb(file) {
-  if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(file);
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;');
-  db.exec(SCHEMA);
-  migrate(db);
-  seedShop(db);
-  migrateShops(db);
-  migratePayments(db);
-  migrateFunnel(db);
-  if (file !== ':memory:') { try { fs.chmodSync(file, 0o600); } catch { /* not fatal */ } }
-  return db;
-}
-
-// Additions after the first release. Safe to run on every start, including on a live database.
-function migrate(db) {
-  const cols = (t) => new Set(db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name));
-  const add = (t, col, def) => { if (!cols(t).has(col)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${col} ${def}`); };
-  add('users', 'reminders', 'INTEGER NOT NULL DEFAULT 1');
-  add('users', 'email_notes', 'INTEGER NOT NULL DEFAULT 1');
-  add('shop', 'remind_days', 'INTEGER NOT NULL DEFAULT 20');
-  add('barbers', 'removed', 'INTEGER NOT NULL DEFAULT 0');
-  // Deals and promo codes: price is what the customer pays, list_price the menu price before the discount.
-  add('bookings', 'list_price', 'INTEGER');
-  add('bookings', 'discount', 'INTEGER NOT NULL DEFAULT 0');
-  add('bookings', 'promo_id', 'INTEGER');
-  add('bookings', 'promo_label', "TEXT NOT NULL DEFAULT ''");
-  // Referrals: each customer has an invite code; both sides get points after the friend's first finished visit.
-  add('users', 'ref_code', 'TEXT');
-  add('users', 'referred_by', 'INTEGER');
-  add('users', 'ref_paid', 'INTEGER NOT NULL DEFAULT 0');
-  add('shop', 'ref_points', 'INTEGER NOT NULL DEFAULT 100');
-  db.exec(`
-    CREATE UNIQUE INDEX IF NOT EXISTS users_ref ON users(ref_code);
-    CREATE INDEX IF NOT EXISTS users_referred ON users(referred_by);
-    CREATE INDEX IF NOT EXISTS bookings_promo ON bookings(promo_id);
-    -- A promo with a code is typed in at booking; one without a code is an automatic deal (e.g. quiet-hours discount).
-    CREATE TABLE IF NOT EXISTS promos (
-      id          INTEGER PRIMARY KEY,
-      code        TEXT UNIQUE COLLATE NOCASE,
-      name        TEXT NOT NULL,
-      kind        TEXT NOT NULL CHECK (kind IN ('percent','amount')),
-      value       INTEGER NOT NULL CHECK (value > 0),
-      service_id  INTEGER REFERENCES services(id),
-      days        TEXT NOT NULL DEFAULT '[]',
-      from_min    INTEGER,
-      to_min      INTEGER,
-      starts      TEXT,
-      ends        TEXT,
-      max_uses    INTEGER NOT NULL DEFAULT 0,
-      first_visit INTEGER NOT NULL DEFAULT 0,
-      active      INTEGER NOT NULL DEFAULT 1,
-      created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-    );
-    CREATE TABLE IF NOT EXISTS gift_cards (
-      id         INTEGER PRIMARY KEY,
-      code       TEXT NOT NULL UNIQUE,
-      amount     INTEGER NOT NULL CHECK (amount > 0),
-      balance    INTEGER NOT NULL CHECK (balance >= 0),
-      buyer      TEXT NOT NULL DEFAULT '',
-      recipient  TEXT NOT NULL DEFAULT '',
-      note       TEXT NOT NULL DEFAULT '',
-      expires    TEXT,
-      active     INTEGER NOT NULL DEFAULT 1,
-      created_by INTEGER REFERENCES users(id),
-      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-    );
-    CREATE TABLE IF NOT EXISTS gift_moves (
-      id         INTEGER PRIMARY KEY,
-      card_id    INTEGER NOT NULL REFERENCES gift_cards(id),
-      kind       TEXT NOT NULL CHECK (kind IN ('issue','use','void')),
-      delta      INTEGER NOT NULL,
-      booking_id INTEGER REFERENCES bookings(id),
-      note       TEXT NOT NULL DEFAULT '',
-      created_by INTEGER REFERENCES users(id),
-      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-    );
-    CREATE INDEX IF NOT EXISTS gift_moves_card ON gift_moves(card_id);
-    -- Customers waiting for a time to open up on a full day. barber_id NULL means any barber.
-    CREATE TABLE IF NOT EXISTS waitlist (
-      id          INTEGER PRIMARY KEY,
-      customer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      barber_id   INTEGER REFERENCES barbers(id),
-      service_id  INTEGER NOT NULL REFERENCES services(id),
-      date        TEXT NOT NULL,
-      notified_at TEXT,
-      created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-    );
-    CREATE INDEX IF NOT EXISTS waitlist_day ON waitlist(date);
-  `);
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS push_subs (
-      id INTEGER PRIMARY KEY,
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      endpoint TEXT NOT NULL UNIQUE,
-      p256dh TEXT NOT NULL,
-      auth TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-    );
-    CREATE INDEX IF NOT EXISTS push_subs_user ON push_subs(user_id);
-    CREATE TABLE IF NOT EXISTS notifications (
-      id INTEGER PRIMARY KEY,
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      title TEXT NOT NULL,
-      body TEXT NOT NULL,
-      url TEXT NOT NULL DEFAULT '/app',
-      read_at TEXT,
-      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-    );
-    CREATE INDEX IF NOT EXISTS notifications_user ON notifications(user_id, id);
-    -- One row per message already sent by the scheduler, so nothing is sent twice.
-    CREATE TABLE IF NOT EXISTS notify_log (key TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
-  `);
-}
-
-// ---------- many shops ----------
-// The original `shop` table can only ever hold one row (id = 1), so shops live in a new `shops` table. Shop 1 is copied
-// from the old row once, and the old row is kept and mirrored so an older release still starts against this database.
-// Every shop-owned table gets shop_id NOT NULL DEFAULT 1: existing rows land in shop 1 with no rewrite, and a row
-// written without a shop (only an older release would do that) also lands in shop 1. New code always sets it.
-// SQLite refuses REFERENCES on an added column that has a non-NULL default, so the app checks the link itself.
-export const SHOP_TABLES = ['barbers', 'services', 'rewards', 'bookings', 'blocks', 'points', 'redemptions', 'promos', 'gift_cards', 'waitlist'];
-
-function migrateShops(db) {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS shops (
-      id           INTEGER PRIMARY KEY,
-      slug         TEXT NOT NULL UNIQUE COLLATE NOCASE,
-      active       INTEGER NOT NULL DEFAULT 1,
-      name         TEXT NOT NULL,
-      tagline      TEXT NOT NULL DEFAULT '',
-      address      TEXT NOT NULL DEFAULT '',
-      phone        TEXT NOT NULL DEFAULT '',
-      email        TEXT NOT NULL DEFAULT '',
-      open_min     INTEGER NOT NULL,
-      close_min    INTEGER NOT NULL,
-      closed_days  TEXT NOT NULL DEFAULT '[]',
-      tz           TEXT NOT NULL DEFAULT 'Asia/Kathmandu',
-      currency     TEXT NOT NULL DEFAULT 'Rs',
-      step_min     INTEGER NOT NULL DEFAULT 30,
-      booking_days INTEGER NOT NULL DEFAULT 21,
-      cancel_hours INTEGER NOT NULL DEFAULT 1,
-      max_upcoming INTEGER NOT NULL DEFAULT 3,
-      notice       TEXT NOT NULL DEFAULT '',
-      paused       INTEGER NOT NULL DEFAULT 0,
-      remind_days  INTEGER NOT NULL DEFAULT 20,
-      ref_points   INTEGER NOT NULL DEFAULT 100,
-      created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-    );
-  `);
-  if (!db.prepare('SELECT 1 FROM shops').get()) {
-    const s = db.prepare('SELECT * FROM shop WHERE id = 1').get();
-    db.prepare(`INSERT INTO shops (id, slug, name, tagline, address, phone, email, open_min, close_min, closed_days, tz, currency,
-        step_min, booking_days, cancel_hours, max_upcoming, notice, paused, remind_days, ref_points)
-      VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(slugify(s.name) || 'main', s.name, s.tagline, s.address, s.phone, s.email,
-      s.open_min, s.close_min, s.closed_days, s.tz, s.currency, s.step_min, s.booking_days, s.cancel_hours, s.max_upcoming, s.notice, s.paused, s.remind_days, s.ref_points);
-  }
-  const cols = (t) => new Set(db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name));
-  for (const t of SHOP_TABLES) if (!cols(t).has('shop_id')) db.exec(`ALTER TABLE ${t} ADD COLUMN shop_id INTEGER NOT NULL DEFAULT 1`);
-  // users.shop_id: the shop an owner runs or a barber works at, or the shop a customer signed up through. Admins ignore it.
-  if (!cols('users').has('shop_id')) db.exec('ALTER TABLE users ADD COLUMN shop_id INTEGER NOT NULL DEFAULT 1');
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS users_shop ON users(shop_id, role);
-    CREATE INDEX IF NOT EXISTS barbers_shop ON barbers(shop_id);
-    CREATE INDEX IF NOT EXISTS services_shop ON services(shop_id);
-    CREATE INDEX IF NOT EXISTS rewards_shop ON rewards(shop_id);
-    CREATE INDEX IF NOT EXISTS bookings_shop_day ON bookings(shop_id, date);
-    CREATE INDEX IF NOT EXISTS bookings_shop_status ON bookings(shop_id, status, date);
-    CREATE INDEX IF NOT EXISTS points_shop_customer ON points(shop_id, customer_id);
-    CREATE INDEX IF NOT EXISTS redemptions_shop ON redemptions(shop_id, status);
-    CREATE INDEX IF NOT EXISTS promos_shop ON promos(shop_id);
-    CREATE INDEX IF NOT EXISTS gift_cards_shop ON gift_cards(shop_id);
-    CREATE INDEX IF NOT EXISTS waitlist_shop_day ON waitlist(shop_id, date);
-  `);
-}
-
-// ---------- money ----------
-// What each booking was charged and paid. Amounts are whole rupees in INTEGER columns, never floats.
-// Every payment and refund is one row in `payments` (rows are only ever added); the booking keeps running totals
-// and a status so lists stay fast. Bookings from before this existed keep payment_status 'unknown': nothing is guessed.
+const MIGRATIONS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'migrations');
+export const APP_ROLE = 'bookflow_app';
+export const SHOP_TABLES = ['barbers', 'services', 'rewards', 'promos', 'bookings', 'blocks', 'busy', 'redemptions', 'points',
+  'gift_cards', 'gift_moves', 'waitlist', 'events', 'qr_links', 'payments', 'platform_charges'];
 export const PAY_STATUSES = ['unknown', 'unpaid', 'partially_paid', 'paid', 'partially_refunded', 'refunded'];
 export const PAY_METHODS = ['cash', 'card', 'esewa', 'khalti', 'fonepay', 'bank', 'gift_card', 'other'];
 export const SOURCES = ['unknown', 'online', 'walk_in', 'phone', 'staff'];
-
-// Phase 3: the booking funnel. Events hold no personal data: no user, IP, device or booking id, only the shop, the
-// step, an anonymous per-tab visit id (made in the browser, forgotten when the tab closes) and where the visit came from.
 export const EVENTS = ['shop_viewed', 'service_selected', 'time_selected', 'booking_confirmed', 'booking_completed'];
 export const CHANNELS = ['direct', 'qr', 'campaign', 'social', 'search', 'referral'];
-function migrateFunnel(db) {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS events (
-      id         INTEGER PRIMARY KEY,
-      shop_id    INTEGER NOT NULL REFERENCES shops(id),
-      name       TEXT NOT NULL CHECK (name IN (${EVENTS.map((e) => `'${e}'`).join(',')})),
-      visit      TEXT,
-      channel    TEXT NOT NULL DEFAULT 'direct' CHECK (channel IN (${CHANNELS.map((e) => `'${e}'`).join(',')})),
-      source     TEXT,
-      medium     TEXT,
-      campaign   TEXT,
-      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-    );
-    CREATE UNIQUE INDEX IF NOT EXISTS events_once ON events(shop_id, visit, name);
-    CREATE INDEX IF NOT EXISTS events_shop_time ON events(shop_id, name, created_at);
-    CREATE INDEX IF NOT EXISTS events_time ON events(created_at);
-    -- Named QR codes an owner prints (window poster, business card...). Scans arrive as ?qr=<code>.
-    CREATE TABLE IF NOT EXISTS qr_links (
-      id         INTEGER PRIMARY KEY,
-      shop_id    INTEGER NOT NULL REFERENCES shops(id),
-      label      TEXT NOT NULL,
-      code       TEXT NOT NULL,
-      active     INTEGER NOT NULL DEFAULT 1,
-      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-      UNIQUE (shop_id, code)
-    );
-  `);
-  // Where each online booking came from. Older bookings stay NULL: not known.
-  const have = new Set(db.prepare('PRAGMA table_info(bookings)').all().map((c) => c.name));
-  for (const col of ['channel', 'campaign']) if (!have.has(col)) db.exec(`ALTER TABLE bookings ADD COLUMN ${col} TEXT`);
-  db.exec('CREATE INDEX IF NOT EXISTS bookings_shop_created ON bookings(shop_id, created_at)');
-  // Keep about 13 months of funnel events; reports never look further back than a year.
-  db.prepare("DELETE FROM events WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-400 days')").run();
+
+// Values come back the way the SQLite app had them: counts and sums as numbers, days as 'YYYY-MM-DD',
+// times as ISO strings in UTC.
+const isoTime = pg.types.getTypeParser(1184);
+const PARSERS = {
+  20: Number, 1700: Number, // bigint and numeric (COUNT, SUM): far below 2^53 here
+  1082: (v) => v, // date
+  1184: (v) => isoTime(v).toISOString(), // timestamptz
+};
+const types = { getTypeParser: (oid, format) => PARSERS[oid] || pg.types.getTypeParser(oid, format) };
+
+// Tables without an integer id column. INSERTs into any other table return the new id, like SQLite's lastInsertRowid.
+const NO_ID = new Set(['sessions', 'kv', 'notify_log', 'schema_migrations']);
+const cache = new Map();
+// SQLite-style ? placeholders become $1, $2... (never inside quoted strings).
+function toPg(sql) {
+  let out = cache.get(sql);
+  if (out) return out;
+  let n = 0, quoted = false;
+  out = '';
+  for (const ch of sql) {
+    if (ch === "'") quoted = !quoted;
+    out += ch === '?' && !quoted ? '$' + ++n : ch;
+  }
+  const ins = /^\s*INSERT\s+INTO\s+(\w+)/i.exec(out);
+  if (ins && !NO_ID.has(ins[1]) && !/\bRETURNING\b/i.test(out)) out += ' RETURNING id';
+  cache.set(sql, out);
+  return out;
 }
 
-function migratePayments(db) {
-  const cols = new Set(db.prepare('PRAGMA table_info(bookings)').all().map((c) => c.name));
-  const add = (col, def) => { if (!cols.has(col)) db.exec(`ALTER TABLE bookings ADD COLUMN ${col} ${def}`); };
-  const list = (a) => a.map((x) => `'${x}'`).join(',');
-  add('source', `TEXT NOT NULL DEFAULT 'unknown' CHECK (source IN (${list(SOURCES)}))`);
-  add('payment_status', `TEXT NOT NULL DEFAULT 'unknown' CHECK (payment_status IN (${list(PAY_STATUSES)}))`);
-  add('payment_method', 'TEXT');
-  add('paid_amount', 'INTEGER NOT NULL DEFAULT 0');
-  add('refunded_amount', 'INTEGER NOT NULL DEFAULT 0');
-  // UTC times, like created_at. NULL means it has not happened, or happened before it was recorded.
-  add('completed_at', 'TEXT');
-  add('cancelled_at', 'TEXT');
-  add('paid_at', 'TEXT');
-  add('refunded_at', 'TEXT');
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS payments (
-      id         INTEGER PRIMARY KEY,
-      shop_id    INTEGER NOT NULL REFERENCES shops(id),
-      booking_id INTEGER NOT NULL REFERENCES bookings(id),
-      kind       TEXT NOT NULL CHECK (kind IN ('payment','refund')),
-      amount     INTEGER NOT NULL CHECK (amount > 0),
-      method     TEXT NOT NULL CHECK (method IN (${list(PAY_METHODS)})),
-      note       TEXT NOT NULL DEFAULT '',
-      -- Sent by the page with each submission. A repeat of the same id (a double tap, a retry) records nothing new.
-      request_id TEXT UNIQUE,
-      created_by INTEGER REFERENCES users(id),
-      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-    );
-    CREATE INDEX IF NOT EXISTS payments_shop_time ON payments(shop_id, created_at);
-    CREATE INDEX IF NOT EXISTS payments_booking ON payments(booking_id);
-    CREATE INDEX IF NOT EXISTS bookings_shop_pay ON bookings(shop_id, payment_status, date);
-    -- What each shop owes the platform owner for using the app. Kept apart from the shops' own takings: no report of
-    -- shop revenue reads this table, and only the admin can see it.
-    CREATE TABLE IF NOT EXISTS platform_charges (
-      id         INTEGER PRIMARY KEY,
-      shop_id    INTEGER NOT NULL REFERENCES shops(id),
-      kind       TEXT NOT NULL CHECK (kind IN ('charge','payment','credit')),
-      amount     INTEGER NOT NULL CHECK (amount > 0),
-      period     TEXT NOT NULL DEFAULT '',
-      note       TEXT NOT NULL DEFAULT '',
-      created_by INTEGER REFERENCES users(id),
-      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-    );
-    CREATE INDEX IF NOT EXISTS platform_charges_shop ON platform_charges(shop_id, created_at);
-    CREATE INDEX IF NOT EXISTS bookings_shop_customer ON bookings(shop_id, customer_id, status, date);
-  `);
+export async function openDb(url, { migrate = true } = {}) {
+  if (!url) throw new Error('DATABASE_URL is not set. See README: the app needs PostgreSQL.');
+  const pool = new pg.Pool({ connectionString: url, types, max: Number(process.env.PG_POOL || 10) });
+  pool.on('error', (e) => console.error('Postgres pool', e.message));
+  if (migrate) await runMigrations(pool);
+
+  // A superuser skips row-level security, so the app drops to a plain role on every connection when it can.
+  const me = (await pool.query('SELECT rolsuper FROM pg_roles WHERE rolname = current_user')).rows[0];
+  const hasRole = (await pool.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [APP_ROLE])).rowCount > 0;
+  const dropTo = me?.rolsuper && hasRole ? APP_ROLE : null;
+  if (me?.rolsuper && !hasRole) console.warn(`WARNING: role ${APP_ROLE} is missing, so row-level security is not enforced for this superuser connection.`);
+
+  const als = new AsyncLocalStorage();
+  const tenantOf = new WeakMap();
+  const ready = new WeakSet();
+  // shop: a shop id pins every query to that shop; null means all shops (admin, customers, visitors, jobs).
+  const tenant = () => { const s = als.getStore(); return s && s.shop != null ? String(s.shop) : 'all'; };
+
+  async function checkout() {
+    const c = await pool.connect();
+    if (!ready.has(c)) { if (dropTo) await c.query(`SET ROLE ${APP_ROLE}`); await c.query("SET TIME ZONE 'UTC'"); ready.add(c); }
+    return c;
+  }
+  async function setTenant(c, t) {
+    if (tenantOf.get(c) === t) return;
+    await c.query("SELECT set_config('app.tenant', $1, false)", [t]);
+    tenantOf.set(c, t);
+  }
+  async function exec(sql, args) {
+    const text = toPg(sql);
+    const store = als.getStore();
+    if (store?.client) return store.client.query(text, args);
+    const c = await checkout();
+    try { await setTenant(c, tenant()); return await c.query(text, args); } finally { c.release(); }
+  }
+
+  const db = {
+    pool,
+    prepare: (sql) => ({
+      get: async (...a) => (await exec(sql, a)).rows[0],
+      all: async (...a) => (await exec(sql, a)).rows,
+      run: async (...a) => { const r = await exec(sql, a); return { changes: r.rowCount, lastInsertRowid: r.rows[0]?.id }; },
+    }),
+    // Several statements, no parameters.
+    exec: async (sql) => {
+      const store = als.getStore();
+      if (store?.client) return store.client.query(sql);
+      const c = await checkout();
+      try { await setTenant(c, tenant()); await c.query(sql); } finally { c.release(); }
+    },
+    // Runs fn with every query pinned to one shop (or null for all shops).
+    scope: (shop, fn) => als.run({ shop }, fn),
+    tenant,
+    // One serializable transaction; any throw rolls it all back. Conflicts with a concurrent transaction are retried.
+    async tx(fn) {
+      const store = als.getStore();
+      if (store?.client) return fn();
+      for (let attempt = 1; ; attempt++) {
+        const c = await checkout();
+        try {
+          await setTenant(c, tenant());
+          await c.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
+          const out = await als.run({ ...store, client: c }, fn);
+          await c.query('COMMIT');
+          return out;
+        } catch (e) {
+          await c.query('ROLLBACK').catch(() => {});
+          if ((e.code === '40001' || e.code === '40P01') && attempt < 6) { await new Promise((r) => setTimeout(r, attempt * 15 * Math.random())); continue; }
+          throw e;
+        } finally { c.release(); }
+      }
+    },
+    close: () => pool.end(),
+  };
+  await seedShop(db);
+  // Keep about 13 months of funnel events; reports never look further back than a year.
+  await db.prepare("DELETE FROM events WHERE created_at < now() - interval '400 days'").run();
+  return db;
+}
+
+export const tx = (db, fn) => db.tx(fn);
+
+// Applies each migrations/NNN_name.sql once, in order, each in its own transaction. Safe to run on every start:
+// an advisory lock stops two app instances migrating at the same moment.
+export async function runMigrations(pool) {
+  const c = await pool.connect();
+  try {
+    await c.query('SELECT pg_advisory_lock(727274)');
+    await c.query('CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())');
+    const done = new Set((await c.query('SELECT name FROM schema_migrations')).rows.map((r) => r.name));
+    for (const f of fs.readdirSync(MIGRATIONS).filter((x) => /^\d+_.+\.sql$/.test(x)).sort()) {
+      if (done.has(f)) continue;
+      await c.query('BEGIN');
+      try {
+        await c.query(fs.readFileSync(path.join(MIGRATIONS, f), 'utf8'));
+        await c.query('INSERT INTO schema_migrations (name) VALUES ($1)', [f]);
+        await c.query('COMMIT');
+        console.log('Migrated', f);
+      } catch (e) { await c.query('ROLLBACK'); throw new Error(`Migration ${f} failed: ${e.message}`); }
+    }
+    await grantAppRole(c);
+  } finally {
+    await c.query('SELECT pg_advisory_unlock(727274)').catch(() => {});
+    c.release();
+  }
+}
+
+// The plain role the app runs as, so row-level security applies. Made when the connecting user may make roles;
+// roles are shared by every database on the server, so parallel test databases may race to make it.
+async function grantAppRole(c) {
+  await c.query(`DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${APP_ROLE}')
+       AND (SELECT rolsuper OR rolcreaterole FROM pg_roles WHERE rolname = current_user) THEN
+      CREATE ROLE ${APP_ROLE} NOLOGIN;
+    END IF;
+  EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
+  END $$`);
+  if (!(await c.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [APP_ROLE])).rowCount) return;
+  await c.query(`GRANT USAGE ON SCHEMA public TO ${APP_ROLE};
+    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${APP_ROLE};
+    GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO ${APP_ROLE};
+    REVOKE ALL ON schema_migrations FROM ${APP_ROLE};`);
 }
 
 export function slugify(s) {
   return String(s || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
 }
 
-// Runs fn inside one write transaction; any throw rolls everything back.
-export function tx(db, fn) {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const out = fn();
-    db.exec('COMMIT');
-    return out;
-  } catch (e) {
-    db.exec('ROLLBACK');
-    throw e;
-  }
-}
-
-// The shop, menu and rewards from the original Iris Salon app. No people's accounts are seeded.
-function seedShop(db) {
-  if (db.prepare('SELECT 1 FROM shop WHERE id = 1').get()) return;
-  tx(db, () => {
-    db.prepare(`INSERT INTO shop (id, name, tagline, address, phone, email, open_min, close_min, closed_days, tz, currency)
-      VALUES (1, 'Iris Salon', 'Sharp cuts. Clean fades. Proper shaves.', 'Kathmandu, Nepal', '', '', 540, 1140, '[]', 'Asia/Kathmandu', 'Rs')`).run();
-    const b = db.prepare('INSERT INTO barbers (name, bio, sort) VALUES (?, ?, ?)');
-    b.run('Rajan', 'Head barber. Skin fades and classic scissor cuts.', 1);
-    b.run('Suman', 'Beard sculpting and hot-towel shaves.', 2);
-    b.run('Bikash', 'Textured crops, kids cuts and modern styles.', 3);
-    const s = db.prepare('INSERT INTO services (name, blurb, mins, price, points, sort) VALUES (?, ?, ?, ?, ?, ?)');
-    s.run('Haircut', 'Consultation, wash, cut and style.', 30, 500, 40, 1);
-    s.run('Beard trim', 'Shape, line-up and hot towel finish.', 30, 300, 25, 2);
-    s.run('Haircut and beard', 'The full service, cut plus beard.', 60, 700, 65, 3);
-    s.run('Hot towel shave', 'Straight razor shave with hot towels.', 30, 400, 30, 4);
-    const r = db.prepare('INSERT INTO rewards (name, cost) VALUES (?, ?)');
-    r.run('Free beard trim', 150);
-    r.run('Free haircut', 300);
-    r.run('Free haircut and beard', 500);
+// The shop, menu and rewards from the original Iris Salon app, on an empty database. No people's accounts are seeded.
+async function seedShop(db) {
+  if (await db.prepare('SELECT 1 FROM shops').get()) return;
+  await db.tx(async () => {
+    await db.prepare(`INSERT INTO shops (id, slug, name, tagline, address, open_min, close_min, tz, currency)
+      VALUES (1, 'iris-salon', 'Iris Salon', 'Sharp cuts. Clean fades. Proper shaves.', 'Kathmandu, Nepal', 540, 1140, 'Asia/Kathmandu', 'Rs')`).run();
+    await db.exec("SELECT setval(pg_get_serial_sequence('shops', 'id'), 1)");
+    const b = db.prepare('INSERT INTO barbers (name, bio, sort, shop_id) VALUES (?, ?, ?, 1)');
+    await b.run('Rajan', 'Head barber. Skin fades and classic scissor cuts.', 1);
+    await b.run('Suman', 'Beard sculpting and hot-towel shaves.', 2);
+    await b.run('Bikash', 'Textured crops, kids cuts and modern styles.', 3);
+    const s = db.prepare('INSERT INTO services (name, blurb, mins, price, points, sort, shop_id) VALUES (?, ?, ?, ?, ?, ?, 1)');
+    await s.run('Haircut', 'Consultation, wash, cut and style.', 30, 500, 40, 1);
+    await s.run('Beard trim', 'Shape, line-up and hot towel finish.', 30, 300, 25, 2);
+    await s.run('Haircut and beard', 'The full service, cut plus beard.', 60, 700, 65, 3);
+    await s.run('Hot towel shave', 'Straight razor shave with hot towels.', 30, 400, 30, 4);
+    const r = db.prepare('INSERT INTO rewards (name, cost, shop_id) VALUES (?, ?, 1)');
+    await r.run('Free beard trim', 150);
+    await r.run('Free haircut', 300);
+    await r.run('Free haircut and beard', 500);
   });
 }

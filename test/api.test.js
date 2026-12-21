@@ -4,23 +4,24 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import http from 'node:http';
 import { createApp, loadConfig } from '../src/app.js';
+import { testConfig, stop, dropDbs } from './helpers.js';
 import { hashPassword } from '../src/security.js';
 import { shopNow, addDays } from '../src/time.js';
 
 let app, base;
-const cfg = { port: 0, host: '127.0.0.1', dbFile: ':memory:', publicDir: path.resolve('public'), secure: false, trustProxy: false, origin: '', production: false, rateFactor: 100 };
+const cfg = await testConfig();
 
 before(async () => {
-  app = createApp(cfg);
+  app = await createApp(cfg);
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${app.server.address().port}`;
-  const add = async (role, email) => app.db.prepare('INSERT INTO users (role, name, email, phone, password_hash) VALUES (?, ?, ?, ?, ?)').run(role, role + ' user', email, '9800000000', await hashPassword('correct-horse-1'));
+  const add = async (role, email) => await app.db.prepare('INSERT INTO users (role, name, email, phone, password_hash) VALUES (?, ?, ?, ?, ?)').run(role, role + ' user', email, '9800000000', await hashPassword('correct-horse-1'));
   await add('admin', 'admin@t.local');
   await add('owner', 'owner@t.local');
   const b = await add('barber', 'barber@t.local');
-  app.db.prepare('UPDATE barbers SET user_id = ? WHERE id = 1').run(Number(b.lastInsertRowid));
+  await app.db.prepare('UPDATE barbers SET user_id = ? WHERE id = 1').run(Number(b.lastInsertRowid));
 });
-after(() => { app.server.close(); app.server.closeAllConnections?.(); });
+after(async () => { await stop(app); await dropDbs(); });
 
 // A tiny cookie-keeping client.
 function client() {
@@ -66,7 +67,7 @@ test('registration validates input and hides the password', async () => {
   assert.equal(r.status, 200);
   assert.equal(r.data.user.role, 'customer');
   assert.equal(r.data.user.password_hash, undefined);
-  const row = app.db.prepare('SELECT password_hash FROM users WHERE email = ?').get('cust1@t.local');
+  const row = await app.db.prepare('SELECT password_hash FROM users WHERE email = ?').get('cust1@t.local');
   assert.match(row.password_hash, /^scrypt\$/);
   assert.equal((await client().call('POST', '/api/auth/register', { name: 'Dup', email: 'CUST1@t.local', phone: '9811111111', password: 'secret-pass-99' })).status, 409);
 });
@@ -146,9 +147,9 @@ test('barbers only touch their own chair', async () => {
 
 test('points come from completed visits and rewards need enough of them', async () => {
   const c = client(); await c.register('pts@t.local');
-  const uid = app.db.prepare('SELECT id FROM users WHERE email = ?').get('pts@t.local').id;
+  const uid = (await app.db.prepare('SELECT id FROM users WHERE email = ?').get('pts@t.local')).id;
   const today = shopNow('Asia/Kathmandu').date;
-  const bid = Number(app.db.prepare(`INSERT INTO bookings (ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points) VALUES ('TST001', ?, 1, 3, 'Haircut and beard', ?, 0, 60, 700, 200)`).run(uid, addDays(today, -1)).lastInsertRowid);
+  const bid = Number((await app.db.prepare(`INSERT INTO bookings (shop_id, ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points) VALUES (1, 'TST001', ?, 1, 3, 'Haircut and beard', ?, 0, 60, 700, 200)`).run(uid, addDays(today, -1))).lastInsertRowid);
   assert.equal((await c.call('POST', '/api/redemptions', { rewardId: 1 })).status, 409);
   const owner = client(); await owner.login('owner@t.local');
   assert.equal((await owner.call('POST', `/api/bookings/${bid}/status`, { status: 'completed' })).status, 200);
@@ -167,11 +168,11 @@ test('admin manages users and every action is audited', async () => {
   const a = client(); await a.login('admin@t.local', 'admin');
   const r = await a.call('POST', '/api/admin/users', { role: 'barber', name: 'New Barber', email: 'nb@t.local', password: 'temp-pass-123' });
   assert.equal(r.status, 200);
-  assert.ok(app.db.prepare('SELECT 1 FROM barbers WHERE user_id = ?').get(r.data.id), 'barber profile created');
+  assert.ok(await app.db.prepare('SELECT 1 FROM barbers WHERE user_id = ?').get(r.data.id), 'barber profile created');
   const me = (await a.call('GET', '/api/admin/me')).data.user;
   assert.equal((await a.call('PATCH', `/api/admin/users/${me.id}`, { role: 'customer' })).status, 409, 'cannot demote self');
   assert.equal((await a.call('POST', `/api/admin/users/${r.data.id}/delete`)).status, 200);
-  const gone = app.db.prepare('SELECT * FROM users WHERE id = ?').get(r.data.id);
+  const gone = await app.db.prepare('SELECT * FROM users WHERE id = ?').get(r.data.id);
   assert.equal(gone.active, 0); assert.match(gone.email, /@invalid$/);
   const log = await a.call('GET', '/api/admin/audit');
   assert.ok(log.data.audit.some((x) => x.action === 'user.created'));
@@ -188,9 +189,9 @@ test('session cookie is HttpOnly and SameSite, logout ends it', async () => {
 });
 
 test('origin check works behind a hosting proxy and still blocks other sites', async () => {
-  const cfg2 = { ...loadConfig({ PUBLIC_ORIGIN: 'irisbarber-production.up.railway.app', TRUST_PROXY: '1', DB_FILE: ':memory:', PUBLIC_DIR: 'public' }), rateFactor: 100 };
+  const cfg2 = { ...loadConfig({ PUBLIC_ORIGIN: 'irisbarber-production.up.railway.app', TRUST_PROXY: '1', PUBLIC_DIR: 'public' }), databaseUrl: cfg.databaseUrl, rateFactor: 100 };
   assert.equal(cfg2.origin, 'irisbarber-production.up.railway.app');
-  const app2 = createApp(cfg2);
+  const app2 = await createApp(cfg2);
   await new Promise((r) => app2.server.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${app2.server.address().port}/api/auth/register`;
   const send = (origin, extra = {}) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin, Host: 'internal:3000', ...extra },
@@ -199,7 +200,7 @@ test('origin check works behind a hosting proxy and still blocks other sites', a
     assert.equal((await send('https://irisbarber-production.up.railway.app')).status, 200, 'PUBLIC_ORIGIN without https:// still matches');
     assert.equal((await send('https://shop.example.com', { 'X-Forwarded-Host': 'shop.example.com' })).status, 200, 'forwarded host matches');
     assert.equal((await send('https://evil.example')).status, 403, 'other sites are refused');
-  } finally { app2.server.close(); app2.server.closeAllConnections?.(); }
+  } finally { await stop(app2); }
 });
 
 test('admin adds, edits, removes and restores barbers', async () => {
@@ -224,7 +225,7 @@ test('admin adds, edits, removes and restores barbers', async () => {
   assert.equal(rm.status, 200);
   assert.equal(rm.data.cancelled, 1);
   assert.equal(rm.data.deleted, false, 'kept because it has booking history');
-  assert.equal(app.db.prepare('SELECT status FROM bookings WHERE id = ?').get(bk.data.booking.id).status, 'cancelled');
+  assert.equal((await app.db.prepare('SELECT status FROM bookings WHERE id = ?').get(bk.data.booking.id)).status, 'cancelled');
   assert.ok((await c.call('GET', '/api/notes')).data.items.some((n) => n.title === 'Your booking was cancelled'), 'customer told');
   assert.equal((await client().login('kiran@t.local')).status, 401, 'login disabled');
   pub = (await client().call('GET', '/api/public/shop')).data;
@@ -241,7 +242,7 @@ test('admin adds, edits, removes and restores barbers', async () => {
   const temp = await a.call('POST', '/api/admin/barbers', { name: 'Temp' });
   const rm2 = await a.call('POST', `/api/admin/barbers/${temp.data.id}/remove`, {});
   assert.equal(rm2.data.deleted, true);
-  assert.equal(app.db.prepare('SELECT 1 FROM barbers WHERE id = ?').get(temp.data.id), undefined);
+  assert.equal(await app.db.prepare('SELECT 1 FROM barbers WHERE id = ?').get(temp.data.id), undefined);
 });
 
 test('admin runs the shop: desk, blocks, check-off, menu, rewards, points and reward requests', async () => {
@@ -269,8 +270,8 @@ test('admin runs the shop: desk, blocks, check-off, menu, rewards, points and re
   assert.equal(cat.services.find((x) => x.id === svc.data.id).price, 350);
 
   const c = client(); await c.register('adm-pts@t.local');
-  const uid = app.db.prepare('SELECT id FROM users WHERE email = ?').get('adm-pts@t.local').id;
-  const bid = Number(app.db.prepare(`INSERT INTO bookings (ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points) VALUES ('ADM001', ?, 1, 1, 'Haircut', ?, 0, 30, 400, 40)`).run(uid, addDays(shopNow('Asia/Kathmandu').date, -1)).lastInsertRowid);
+  const uid = (await app.db.prepare('SELECT id FROM users WHERE email = ?').get('adm-pts@t.local')).id;
+  const bid = Number((await app.db.prepare(`INSERT INTO bookings (shop_id, ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points) VALUES (1, 'ADM001', ?, 1, 1, 'Haircut', ?, 0, 30, 400, 40)`).run(uid, addDays(shopNow('Asia/Kathmandu').date, -1))).lastInsertRowid);
   assert.equal((await a.call('POST', `/api/admin/bookings/${bid}/status`, { status: 'completed' })).status, 200);
   const adj = await a.call('POST', `/api/admin/customers/${uid}/points`, { delta: 5, reason: 'Sorry for the wait' });
   assert.equal(adj.data.balance, 45);
@@ -284,7 +285,7 @@ test('admin runs the shop: desk, blocks, check-off, menu, rewards, points and re
 });
 
 test('with ADMIN_HOST set, the admin panel lives only on its own domain', async () => {
-  const sep = createApp({ ...cfg, origin: 'shop.test', adminHost: 'admin.shop.test' });
+  const sep = await createApp({ ...cfg, origin: 'shop.test', adminHost: 'admin.shop.test' });
   await new Promise((r) => sep.server.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${sep.server.address().port}`;
   await sep.db.prepare('INSERT INTO users (role, name, email, phone, password_hash) VALUES (?, ?, ?, ?, ?)').run('admin', 'Admin', 'sep@t.local', '', await hashPassword('correct-horse-1'));
@@ -317,11 +318,11 @@ test('with ADMIN_HOST set, the admin panel lives only on its own domain', async 
     // Changes on the admin domain must come from the admin domain, not the public site.
     assert.equal((await req('admin.shop.test', '/api/admin/login', { ...login, headers: { ...login.headers, Origin: 'http://shop.test' } })).status, 403);
     assert.equal((await req('admin.shop.test', '/api/admin/login', { ...login, headers: { ...login.headers, Origin: 'http://admin.shop.test' } })).status, 200);
-  } finally { sep.server.close(); sep.server.closeAllConnections?.(); }
+  } finally { await stop(sep); }
 });
 
 test('behind a proxy that rewrites Host (like Railway), the forwarded host picks the admin domain', async () => {
-  const sep = createApp({ ...cfg, origin: 'shop.test', adminHost: 'admin.shop.test', trustProxy: true });
+  const sep = await createApp({ ...cfg, origin: 'shop.test', adminHost: 'admin.shop.test', trustProxy: true });
   await new Promise((r) => sep.server.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${sep.server.address().port}`;
   const get = (p, xfh) => new Promise((resolve, reject) => {
@@ -333,5 +334,5 @@ test('behind a proxy that rewrites Host (like Railway), the forwarded host picks
     assert.equal(await get('/api/admin/me', 'shop.test'), 404);
     assert.equal(await get('/api/admin/me', 'admin.shop.test, shop.test'), 404, 'only the proxy-added last entry counts');
     assert.equal(await get('/', 'shop.test'), 200);
-  } finally { sep.server.close(); sep.server.closeAllConnections?.(); }
+  } finally { await stop(sep); }
 });

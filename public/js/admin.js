@@ -503,7 +503,7 @@ VIEWS.security = async () => {
       <label class="field">Current password<input name="current" type="password" required autocomplete="current-password"></label>
       <label class="field">New password<input name="next" type="password" required minlength="10" autocomplete="new-password"></label>
       <button class="btn go">Change password</button></form>
-    <div class="card stack"><h2>Backup</h2><p class="mute">Writes a consistent copy of the whole database to <code>data/backups/</code> on the server. Keep copies off the server too.</p>
+    <div class="card stack"><h2>Backup</h2><p class="mute">Writes a consistent copy of the whole database (a <code>pg_dump</code> file) to the server's backups folder. Keep copies off the server too.</p>
       <button class="btn teal" id="backup">Make a backup now</button></div></div>`);
   $('#fMyPw').addEventListener('submit', (e) => { e.preventDefault(); const f = e.target; busy(f.querySelector('button'), async () => { await api('POST', '/api/admin/password', formData(f)); f.reset(); toast('Password changed.'); }).catch(handle); });
   $('#backup').addEventListener('click', (e) => busy(e.target, async () => { const r = await api('POST', '/api/admin/backup'); toast('Saved ' + r.file); }).catch(handle));

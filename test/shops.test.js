@@ -1,12 +1,9 @@
-// Many shops in one app: the upgrade from a single-shop database, and that no shop can reach another shop's data.
+// Many shops in one app: no shop can reach another shop's data. (Upgrading old databases: migrate.test.js.)
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../src/app.js';
-import { openDb, SHOP_TABLES } from '../src/db.js';
-import { openDb as openOldDb } from './fixtures/db-eb7328d.js';
+import { testConfig, stop, dropDbs } from './helpers.js';
 import { hashPassword } from '../src/security.js';
 import { shopNow, addDays } from '../src/time.js';
 
@@ -15,17 +12,17 @@ let app, base, B; // B: the second shop's id
 const ids = {};
 
 before(async () => {
-  app = createApp({ port: 0, host: '127.0.0.1', dbFile: ':memory:', publicDir: path.resolve('public'), secure: false, trustProxy: false, origin: '', production: false, rateFactor: 100 });
+  app = await createApp(await testConfig());
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${app.server.address().port}`;
-  const add = async (role, email) => Number(app.db.prepare('INSERT INTO users (role, name, email, phone, password_hash) VALUES (?, ?, ?, ?, ?)')
-    .run(role, role + ' user', email, '9800000000', await hashPassword(PW)).lastInsertRowid);
+  const add = async (role, email) => Number((await app.db.prepare('INSERT INTO users (role, name, email, phone, password_hash) VALUES (?, ?, ?, ?, ?)')
+    .run(role, role + ' user', email, '9800000000', await hashPassword(PW))).lastInsertRowid);
   ids.admin = await add('admin', 'admin@s.local');
   ids.ownerA = await add('owner', 'owner-a@s.local'); // no shop given: lands in shop 1, like accounts made before shops existed
   ids.barberA = await add('barber', 'barber-a@s.local');
-  app.db.prepare('UPDATE barbers SET user_id = ? WHERE id = 1').run(ids.barberA);
+  await app.db.prepare('UPDATE barbers SET user_id = ? WHERE id = 1').run(ids.barberA);
 });
-after(() => { app.server.close(); app.server.closeAllConnections?.(); });
+after(async () => { await stop(app); await dropDbs(); });
 
 function client() {
   let cookie = '', csrf = '';
@@ -45,44 +42,9 @@ function client() {
   };
 }
 const today = () => shopNow('Asia/Kathmandu').date;
-const row = (sql, ...a) => app.db.prepare(sql).get(...a);
-const pastBooking = (shopId, customerId, barberId, serviceId, ref) => Number(app.db.prepare(`INSERT INTO bookings (ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points, shop_id)
-  VALUES (?, ?, ?, ?, 'Cut', ?, 600, 30, 800, 50, ?)`).run(ref, customerId, barberId, serviceId, addDays(today(), -1), shopId).lastInsertRowid);
-
-// ---------------------------------------------------------------------------------------------------------------
-test('an old single-shop database upgrades in place: everything lands in shop 1 and nothing is lost', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shops-')), file = path.join(dir, 'old.db');
-  try {
-    const old = openOldDb(file);
-    old.prepare("UPDATE shop SET name = 'Old Cuts', tz = 'Asia/Kathmandu', notice = 'hi' WHERE id = 1").run();
-    const custId = Number(old.prepare("INSERT INTO users (role, name, email, password_hash) VALUES ('customer', 'Old Timer', 'old@x.local', 'x')").run().lastInsertRowid);
-    old.prepare(`INSERT INTO bookings (ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points, status)
-      VALUES ('OLD001', ?, 1, 1, 'Haircut', '2026-01-05', 600, 30, 500, 40, 'completed')`).run(custId);
-    old.prepare("INSERT INTO points (customer_id, delta, kind, label, booking_id) VALUES (?, 40, 'visit', 'Haircut', 1)").run(custId);
-    const before = Object.fromEntries(['users', 'barbers', 'services', 'rewards', 'bookings', 'points'].map((t) => [t, old.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n]));
-    old.close();
-
-    const db = openDb(file);
-    const s = db.prepare('SELECT * FROM shops').all();
-    assert.equal(s.length, 1);
-    assert.equal(s[0].id, 1);
-    assert.equal(s[0].name, 'Old Cuts');
-    assert.equal(s[0].slug, 'old-cuts');
-    assert.equal(s[0].notice, 'hi');
-    assert.ok(db.prepare('SELECT 1 FROM shop WHERE id = 1').get(), 'the old shop row is kept');
-    for (const [t, n] of Object.entries(before)) assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n, n, `${t} rows kept`);
-    for (const t of [...SHOP_TABLES, 'users']) assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE shop_id IS NOT 1`).get().n, 0, `${t} all in shop 1`);
-    const b = db.prepare("SELECT * FROM bookings WHERE ref = 'OLD001'").get();
-    assert.equal(b.price, 500); assert.equal(b.status, 'completed');
-    db.close();
-
-    // Opening again changes nothing.
-    const again = openDb(file);
-    assert.equal(again.prepare('SELECT COUNT(*) AS n FROM shops').get().n, 1);
-    assert.ok(again.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'bookings_shop_day'").get());
-    again.close();
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-});
+const row = async (sql, ...a) => await app.db.prepare(sql).get(...a);
+const pastBooking = async (shopId, customerId, barberId, serviceId, ref) => Number((await app.db.prepare(`INSERT INTO bookings (ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points, shop_id)
+  VALUES (?, ?, ?, ?, 'Cut', ?, 600, 30, 800, 50, ?)`).run(ref, customerId, barberId, serviceId, addDays(today(), -1), shopId)).lastInsertRowid);
 
 // ---------------------------------------------------------------------------------------------------------------
 test('admin adds a second shop with its own owner, barber, menu and rewards', async () => {
@@ -96,12 +58,12 @@ test('admin adds a second shop with its own owner, barber, menu and rewards', as
   assert.equal(r.status, 200); ids.ownerB = r.data.id;
   r = await admin.call('POST', '/api/admin/users', { role: 'barber', name: 'Barber Bee', email: 'barber-b@s.local', password: PW, shopId: B });
   assert.equal(r.status, 200);
-  ids.barberB = row('SELECT id FROM barbers WHERE user_id = ?', r.data.id).id;
-  assert.equal(row('SELECT shop_id FROM barbers WHERE id = ?', ids.barberB).shop_id, B);
+  ids.barberB = (await row('SELECT id FROM barbers WHERE user_id = ?', r.data.id)).id;
+  assert.equal((await row('SELECT shop_id FROM barbers WHERE id = ?', ids.barberB)).shop_id, B);
   r = await admin.call('POST', '/api/admin/services', { name: 'Bee cut', mins: 30, price: 800, points: 50 }, X);
-  ids.svcB = r.data.id; assert.equal(row('SELECT shop_id FROM services WHERE id = ?', ids.svcB).shop_id, B);
+  ids.svcB = r.data.id; assert.equal((await row('SELECT shop_id FROM services WHERE id = ?', ids.svcB)).shop_id, B);
   r = await admin.call('POST', '/api/admin/rewards', { name: 'Bee reward', cost: 40 }, X);
-  ids.rewardB = r.data.id; assert.equal(row('SELECT shop_id FROM rewards WHERE id = ?', ids.rewardB).shop_id, B);
+  ids.rewardB = r.data.id; assert.equal((await row('SELECT shop_id FROM rewards WHERE id = ?', ids.rewardB)).shop_id, B);
   // The admin's lists follow the shop picked.
   const bb = await admin.call('GET', '/api/admin/barbers', null, X);
   assert.deepEqual(bb.data.barbers.map((b) => b.id), [ids.barberB]);
@@ -126,12 +88,12 @@ test('visitors see the shop they ask for; closed or unknown shops fall back to t
 
 test('a booking belongs to its barber\'s shop, and mixing shops is refused', async () => {
   const c = client(); await c.register('cust-b@s.local', { 'X-Shop': 'second-chair' });
-  ids.custB = row("SELECT id, shop_id FROM users WHERE email = 'cust-b@s.local'").id;
-  assert.equal(row('SELECT shop_id FROM users WHERE id = ?', ids.custB).shop_id, B, 'home shop is where they signed up');
+  ids.custB = (await row("SELECT id, shop_id FROM users WHERE email = 'cust-b@s.local'")).id;
+  assert.equal((await row('SELECT shop_id FROM users WHERE id = ?', ids.custB)).shop_id, B, 'home shop is where they signed up');
   const day = addDays(today(), 1);
   let r = await c.call('POST', '/api/bookings', { barberId: ids.barberB, serviceId: ids.svcB, date: day, start: 600 });
   assert.equal(r.status, 200); ids.bookingB = r.data.booking.id;
-  assert.equal(row('SELECT shop_id FROM bookings WHERE id = ?', ids.bookingB).shop_id, B);
+  assert.equal((await row('SELECT shop_id FROM bookings WHERE id = ?', ids.bookingB)).shop_id, B);
   // Shop A's barber with shop B's service, and the other way round.
   assert.equal((await c.call('POST', '/api/bookings', { barberId: 1, serviceId: ids.svcB, date: day, start: 660 })).status, 404);
   assert.equal((await c.call('POST', '/api/bookings', { barberId: ids.barberB, serviceId: 1, date: day, start: 660 })).status, 404);
@@ -184,13 +146,12 @@ test('shop A\'s owner cannot see or change anything of shop B, even by naming it
   assert.ok((await a.call('GET', '/api/owner/giftcards')).data.cards.every((g) => g.id !== card.id));
   // Shop A's owner cannot change shop B's settings: their PUT only ever touches shop A.
   assert.equal((await a.call('PUT', '/api/owner/shop', { notice: 'from A' }, XB)).status, 200);
-  assert.equal(row('SELECT notice FROM shops WHERE id = ?', B).notice, '');
-  assert.equal(row('SELECT notice FROM shops WHERE id = 1').notice, 'from A');
-  assert.equal(row('SELECT notice FROM shop WHERE id = 1').notice, 'from A', 'old row mirrors shop 1');
+  assert.equal((await row('SELECT notice FROM shops WHERE id = ?', B)).notice, '');
+  assert.equal((await row('SELECT notice FROM shops WHERE id = 1')).notice, 'from A');
   // Nothing was changed by any of the refused calls.
-  assert.equal(row('SELECT status FROM bookings WHERE id = ?', ids.bookingB).status, 'booked');
-  assert.equal(row('SELECT name FROM barbers WHERE id = ?', ids.barberB).name, 'Barber Bee');
-  assert.equal(row('SELECT price FROM services WHERE id = ?', ids.svcB).price, 800);
+  assert.equal((await row('SELECT status FROM bookings WHERE id = ?', ids.bookingB)).status, 'booked');
+  assert.equal((await row('SELECT name FROM barbers WHERE id = ?', ids.barberB)).name, 'Barber Bee');
+  assert.equal((await row('SELECT price FROM services WHERE id = ?', ids.svcB)).price, 800);
   // A code from shop B does nothing at shop A.
   const c = client(); await c.register('cust-a@s.local');
   const q = await c.call('GET', `/api/promos/quote?service=1&code=BEEONLY`);
@@ -210,14 +171,14 @@ test('points, rewards, money and alerts stay inside their shop', async () => {
   const ob = client(); await ob.login('owner-b@s.local');
   const oa = client(); await oa.login('owner-a@s.local');
   const before = (await oa.call('GET', '/api/owner/report')).data.totals.revenue;
-  const notesA = row('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ?', ids.ownerA).n;
+  const notesA = (await row('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ?', ids.ownerA)).n;
   // A finished visit at shop B gives shop B points.
-  const bid = pastBooking(B, ids.custB, ids.barberB, ids.svcB, 'SHOPB1');
+  const bid = await pastBooking(B, ids.custB, ids.barberB, ids.svcB, 'SHOPB1');
   assert.equal((await ob.call('POST', `/api/bookings/${bid}/status`, { status: 'completed' })).status, 200);
-  assert.equal(row('SELECT shop_id FROM points WHERE booking_id = ?', bid).shop_id, B);
+  assert.equal((await row('SELECT shop_id FROM points WHERE booking_id = ?', bid)).shop_id, B);
   assert.equal((await oa.call('POST', `/api/bookings/${bid}/payments`, { amount: 800, method: 'cash' })).status, 404, 'shop A cannot take shop B\'s money');
   assert.equal((await ob.call('POST', `/api/bookings/${bid}/payments`, { amount: 800, method: 'cash' })).status, 200);
-  assert.equal(row('SELECT shop_id FROM payments WHERE booking_id = ?', bid).shop_id, B);
+  assert.equal((await row('SELECT shop_id FROM payments WHERE booking_id = ?', bid)).shop_id, B);
   const c = client(); await c.call('POST', '/api/auth/login', { email: 'cust-b@s.local', password: 'secret-pass-99' });
   const me = await c.call('GET', '/api/auth/me');
   const call = (m, u, b, h = {}) => c.call(m, u, b, { 'X-CSRF-Token': me.data.csrf, ...h });
@@ -229,7 +190,7 @@ test('points, rewards, money and alerts stay inside their shop', async () => {
   // Shop A's reward cannot be paid with shop B's points; shop B's can.
   assert.equal((await call('POST', '/api/redemptions', { rewardId: 1 })).status, 409);
   assert.equal((await call('POST', '/api/redemptions', { rewardId: ids.rewardB })).status, 200);
-  const red = row('SELECT * FROM redemptions WHERE customer_id = ?', ids.custB);
+  const red = await row('SELECT * FROM redemptions WHERE customer_id = ?', ids.custB);
   assert.equal(red.shop_id, B);
   assert.equal((await oa.call('POST', `/api/owner/redemptions/${red.id}/grant`)).status, 404);
   assert.ok((await oa.call('GET', '/api/owner/redemptions')).data.redemptions.every((x) => x.id !== red.id));
@@ -239,19 +200,19 @@ test('points, rewards, money and alerts stay inside their shop', async () => {
   const month = today().slice(0, 7);
   assert.equal((await ob.call('GET', `/api/owner/report?month=${month}`)).data.totals.revenue, 800);
   // Shop B's owner got the booking alert; shop A's owner did not.
-  assert.ok(row('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ?', ids.ownerB).n >= 1);
-  assert.equal(row('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ?', ids.ownerA).n, notesA);
+  assert.ok((await row('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ?', ids.ownerB)).n >= 1);
+  assert.equal((await row('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ?', ids.ownerA)).n, notesA);
   // The admin sees each shop's report on request.
   const admin = client(); await admin.login('admin@s.local', 'admin');
   assert.equal((await admin.call('GET', `/api/admin/report?month=${month}`, null, { 'X-Shop': String(B) })).data.totals.revenue, 800);
 });
 
-test('every row made for shop B is stamped with shop B', () => {
-  const shopOfBarber = (t) => app.db.prepare(`SELECT COUNT(*) AS n FROM ${t} x JOIN barbers b ON b.id = x.barber_id WHERE b.id = ? AND x.shop_id != ?`).get(ids.barberB, B).n;
-  for (const t of ['bookings', 'blocks']) assert.equal(shopOfBarber(t), 0, t);
-  assert.equal(row("SELECT COUNT(*) AS n FROM promos WHERE code = 'BEEONLY' AND shop_id != ?", B).n, 0);
-  assert.equal(row('SELECT COUNT(*) AS n FROM gift_cards WHERE shop_id = ?', B).n, 1);
-  assert.equal(row('SELECT shop_id FROM users WHERE id = ?', ids.ownerB).shop_id, B);
+test('every row made for shop B is stamped with shop B', async () => {
+  const shopOfBarber = async (t) => (await app.db.prepare(`SELECT COUNT(*) AS n FROM ${t} x JOIN barbers b ON b.id = x.barber_id WHERE b.id = ? AND x.shop_id != ?`).get(ids.barberB, B)).n;
+  for (const t of ['bookings', 'blocks']) assert.equal(await shopOfBarber(t), 0, t);
+  assert.equal((await row("SELECT COUNT(*) AS n FROM promos WHERE code = 'BEEONLY' AND shop_id != ?", B)).n, 0);
+  assert.equal((await row('SELECT COUNT(*) AS n FROM gift_cards WHERE shop_id = ?', B)).n, 1);
+  assert.equal((await row('SELECT shop_id FROM users WHERE id = ?', ids.ownerB)).shop_id, B);
 });
 
 test('moving an owner to another shop signs them out and changes what they see', async () => {

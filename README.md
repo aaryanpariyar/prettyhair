@@ -1,6 +1,6 @@
 # Iris Salon: barbershop website, booking app and admin panel
 
-One small Node.js server with **no third-party packages**: it uses Node's built-in SQLite, crypto and HTTP.
+One small Node.js server on **PostgreSQL**. Its only package is the `pg` driver; everything else is Node's built-in crypto and HTTP.
 
 | Address | Who | What |
 |---|---|---|
@@ -15,28 +15,52 @@ Taken slots show as **Booked** to everyone, live: other people's pages update wi
 
 ## Run it locally
 
-Needs **Node.js 22.13 or newer** (the built-in `node:sqlite`).
+Needs **Node.js 22.13 or newer** and a **PostgreSQL 15+** server. The quickest PostgreSQL is Docker:
 
 ```bash
-SEED_DEMO=1 npm start            # http://127.0.0.1:3000
+docker run -d --name pg -p 5432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17
+docker exec pg createdb -U postgres bookflow
+npm install
+DATABASE_URL=postgres://postgres@127.0.0.1:5432/bookflow SEED_DEMO=1 npm start    # http://127.0.0.1:3000
 ```
 
-The first start creates an admin account and prints a **one-time password** for `/admin`. With `SEED_DEMO=1` it also prints demo logins for an owner, a barber (Rajan) and a customer. Run `npm test` for the end-to-end API tests.
+The first start creates the tables (files in `migrations/`, each applied once), an admin account with a **one-time password** for `/admin`, and with `SEED_DEMO=1` demo logins for an owner, a barber (Rajan) and a customer.
 
-## Go live
+**Tests** need a PostgreSQL server too; each test file makes its own throwaway database there and drops it afterwards:
 
-1. Get a small Linux server and point your domain at it.
-2. Copy this folder to `/opt/iris-salon`, then `cp .env.example .env` and fill it in: `PUBLIC_ORIGIN`, `ADMIN_EMAIL`, and either `ADMIN_PASSWORD` or leave it empty to get a printed one-time password. **Do not set `SEED_DEMO`.**
-3. Put HTTPS in front: `deploy/Caddyfile` (automatic certificates, easiest) or `deploy/nginx.conf`.
-4. Start it: `deploy/iris-salon.service` (systemd) or Docker:
+```bash
+TEST_DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres npm test
+```
+
+## Go live on Railway
+
+1. In the Railway project, add a **PostgreSQL** service. Use one project environment for **staging** and one for **production**, each with its own database.
+2. On the app service set `DATABASE_URL=${{Postgres.DATABASE_URL}}`, `PUBLIC_ORIGIN`, `TRUST_PROXY=1`, `ADMIN_EMAIL`, and either `ADMIN_PASSWORD` or nothing (the deploy log then shows a one-time password). **Do not set `SEED_DEMO`.**
+3. Deploy. The Dockerfile installs the packages and `pg_dump`, and the health check is `/api/health`.
+4. Sign in at `/admin`, set your password, then create the **owner** account (Users → Add user).
+5. Backups: Railway backs up the PostgreSQL volume (turn on scheduled backups for the Postgres service). **Admin → Security → Make a backup** or `npm run backup` also writes a `pg_dump` file; restore one with `pg_restore --no-owner --dbname "$DATABASE_URL" <file>`. Copy backups off the server too.
+
+On your own server instead: run PostgreSQL, `npm install --production`, put HTTPS in front with `deploy/Caddyfile` or `deploy/nginx.conf`, and start it with `deploy/iris-salon.service` (add `DATABASE_URL` to `.env`).
+
+## Moving the live shop from SQLite to PostgreSQL (once)
+
+Releases up to this one kept everything in one SQLite file (`/data/barber.db` on the Railway volume). This release copies it into PostgreSQL. The SQLite file is only ever read, so going back is always possible.
+
+1. **Back up first.** On the running old release: Admin → Security → Make a backup. Also get a copy of `/data/barber.db` onto your computer (Railway has no download button for volumes; `railway ssh` into the app service is one way to reach the file).
+2. **Rehearse on your computer** with that download (takes seconds):
    ```bash
-   docker build -t iris-salon .
-   docker run -d --name iris -p 127.0.0.1:3000:3000 -v iris-data:/data \
-     -e PUBLIC_ORIGIN=https://www.example.com -e TRUST_PROXY=1 -e ADMIN_EMAIL=you@example.com iris-salon
-   docker logs iris     # shows the one-time admin password
+   DATABASE_URL=postgres://postgres@127.0.0.1:5432/rehearsal node scripts/sqlite-to-pg.js ./barber.db
    ```
-5. Sign in at `/admin`, set your password, then create the **owner** account (Users → Add user). The owner adds barber logins under Shop → Barbers.
-6. Schedule backups: `deploy/backup.cron`, or Admin → Security → Make a backup. Copy backups off the server too.
+   It copies everything in one transaction, then compares every table's row count and, per shop, the money totals (bookings, payments, refunds, points, gift cards, platform billing) and every held time. If anything differs, nothing is kept and it prints what differed. Start the app on the rehearsal database and look around.
+3. **Staging:** deploy this release to the staging environment with its own PostgreSQL and `IMPORT_SQLITE=/data/barber.db` (with a copy of the file on staging's volume), and check the site.
+4. **Production:** pause online booking (Shop settings → Pause), add the PostgreSQL service, set `DATABASE_URL` and `IMPORT_SQLITE=/data/barber.db` on the app, and deploy. On its first start the app copies and checks the data before serving anything; a failed copy keeps nothing and the app does not start. Check the deploy log for `Copied and checked`, look around, unpause booking.
+5. Afterwards `IMPORT_SQLITE` does nothing (the database has data) and can be removed. Keep the volume and `barber.db` until you are sure.
+
+To compare again at any time: `DATABASE_URL=... node scripts/sqlite-to-pg.js /data/barber.db --check`.
+
+**Rolling back:** redeploy the previous release. It still reads `/data/barber.db`, which this release never changed. Anything booked on PostgreSQL in between is not in that file.
+
+If the old file is on the volume and `IMPORT_SQLITE` is not set, the app refuses to start on an empty PostgreSQL database, so live data is never left behind by accident. `IMPORT_SQLITE=skip` starts empty on purpose.
 
 ### Admin on its own domain
 
@@ -58,7 +82,7 @@ One install can run several barbershops. Each shop has its own barbers, menu, re
 - **Owners and barbers** belong to one shop, chosen when the admin creates their login (Users → Add user). The server only ever shows them their own shop, whatever the page asks for.
 - **Customers** have one account for every shop. They reach a shop through `https://yoursite/?shop=lakeside` (or the picker that appears on the site and in the app once there are two open shops). Points earned at a shop are spent at that shop.
 
-Upgrading an existing single-shop install needs no steps. On first start the existing shop becomes shop 1 and every existing row is assigned to it. The old `shop` table is kept and stays in step with shop 1, so the previous release can still run against the same database if you roll back. That holds only while there is just one shop: the previous release knows nothing about shops and would show a second shop's barbers, menu and bookings as if they were shop 1's. Once you add a second shop, roll back by restoring a backup instead.
+**Isolation is enforced twice.** The app pins every request from an owner or barber to their own shop, and PostgreSQL row-level security refuses any row of another shop for those requests, even if a query forgot its shop filter. The app's database role cannot bypass it (`test/isolation.test.js` checks every shop-owned table).
 
 ## Install on phones (iOS and Android)
 
@@ -113,19 +137,20 @@ All of these are run by the owner under **Growth** in the app (and by admin unde
 - **CSRF**: a per-session token header on every change, plus an Origin / Sec-Fetch-Site check.
 - **Headers**: strict Content-Security-Policy (no inline scripts or styles), HSTS, `X-Frame-Options: DENY`, nosniff, Referrer-Policy, Permissions-Policy.
 - **Access control is enforced on the server**: customers only see their own data, barbers only their own chair, owners can't touch admin functions, admin can't lock out the last admin.
-- **Data integrity**: every query is parameterised. A booking claims each 30-minute slot through a database primary key, so two people can never book the same time, even at the same instant. Points come only from staff-confirmed visits and can't be granted twice. Reward redemptions reserve points.
+- **Data integrity**: every query is parameterised. Each booking or block holds its time as a range in the `busy` table, and a PostgreSQL exclusion constraint refuses any overlap for the same barber, so two people can never book the same time, even at the same instant. Multi-step changes run in serializable transactions. Points come only from staff-confirmed visits and can't be granted twice. Reward redemptions reserve points.
 - **Privacy**: customers can delete their account (personal data is erased and history anonymised). Every sign-in and admin or staff action goes to the audit log. See `public/privacy.html`.
 
 ## Layout
 
 ```
-server.js            entry point (.env loading, admin bootstrap, graceful shutdown)
-src/app.js           HTTP server, sessions, CSRF, origin checks, live event stream
-src/routes.js        all API endpoints and business rules
-src/db.js            schema and seed (Iris Salon, Rajan / Suman / Bikash, menu, rewards)
-src/security.js      hashing, tokens, rate limiter, input validation
-public/              website, app, admin panel (plain HTML/CSS/JS modules)
-test/api.test.js     end-to-end tests: double booking, CSRF, roles, lockout, points
-test/growth.test.js  deals, promo codes, referrals, waitlist, gift cards, money report
-deploy/              Caddy, nginx, systemd and backup cron
+server.js              entry point (.env loading, one-time SQLite import, admin bootstrap, graceful shutdown)
+src/app.js             HTTP server, sessions, CSRF, origin checks, per-shop request scope, live event stream
+src/routes.js          all API endpoints and business rules
+src/db.js              PostgreSQL pool, migrations runner, row-level-security scope, seed shop
+migrations/            SQL schema changes, applied once each in order
+src/security.js        hashing, tokens, rate limiter, input validation
+public/                website, app, admin panel (plain HTML/CSS/JS modules)
+scripts/sqlite-to-pg.js  one-time copy from the old SQLite file, with a full comparison
+test/                  end-to-end tests; isolation.test.js (row-level security, booking race), migrate.test.js (the copy)
+deploy/                Caddy, nginx, systemd and backup cron
 ```

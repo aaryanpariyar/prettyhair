@@ -3,23 +3,24 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createApp } from '../src/app.js';
+import { testConfig, stop, dropDbs } from './helpers.js';
 import { hashPassword } from '../src/security.js';
 
 const PW = 'correct-horse-1';
 let app, base, B;
 
 before(async () => {
-  app = createApp({ port: 0, host: '127.0.0.1', dbFile: ':memory:', publicDir: path.resolve('public'), secure: false, trustProxy: false, origin: '', production: false, rateFactor: 100 });
+  app = await createApp(await testConfig());
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${app.server.address().port}`;
   for (const [role, email] of [['admin', 'admin@a.local'], ['owner', 'owner@a.local'], ['barber', 'barber@a.local'], ['customer', 'cust@a.local']]) await user(role, email);
-  app.db.prepare('UPDATE barbers SET user_id = (SELECT id FROM users WHERE email = ?) WHERE id = 1').run('barber@a.local');
-  seed();
+  await app.db.prepare('UPDATE barbers SET user_id = (SELECT id FROM users WHERE email = ?) WHERE id = 1').run('barber@a.local');
+  await seed();
 });
-after(() => { app.server.close(); app.server.closeAllConnections?.(); });
+after(async () => { await stop(app); await dropDbs(); });
 
 async function user(role, email, name = role + ' user') {
-  return Number(app.db.prepare('INSERT INTO users (role, name, email, phone, password_hash) VALUES (?, ?, ?, ?, ?)').run(role, name, email, '9800000000', await hashPassword(PW)).lastInsertRowid);
+  return Number((await app.db.prepare('INSERT INTO users (role, name, email, phone, password_hash) VALUES (?, ?, ?, ?, ?)').run(role, name, email, '9800000000', await hashPassword(PW))).lastInsertRowid);
 }
 function client() {
   let cookie = '', csrf = '';
@@ -38,30 +39,30 @@ function client() {
 
 // A known week, 1–7 May 2026, and the week before it, at shop 1 (Asia/Kathmandu, UTC+5:45).
 let n = 0;
-function seed() {
-  const ins = (cust, barber, service, date, price, status, source) => Number(app.db.prepare(`INSERT INTO bookings
-    (ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points, list_price, status, source, payment_status)
-    VALUES (?, ?, ?, 1, ?, ?, ?, 30, ?, 0, ?, ?, ?, 'unpaid')`).run(`AN${++n}`, cust, barber, service, date, 600 + n * 30, price, price, status, source).lastInsertRowid);
-  const pay = (bid, kind, amount, method, at, note = '') => app.db.prepare(`INSERT INTO payments (shop_id, booking_id, kind, amount, method, note, created_at)
+async function seed() {
+  const ins = async (cust, barber, service, date, price, status, source) => Number((await app.db.prepare(`INSERT INTO bookings
+    (shop_id, ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points, list_price, status, source, payment_status)
+    VALUES (1, ?, ?, ?, 1, ?, ?, ?, 30, ?, 0, ?, ?, ?, 'unpaid')`).run(`AN${++n}`, cust, barber, service, date, 600 + n * 30, price, price, status, source)).lastInsertRowid);
+  const pay = async (bid, kind, amount, method, at, note = '') => await app.db.prepare(`INSERT INTO payments (shop_id, booking_id, kind, amount, method, note, created_at)
     VALUES ((SELECT shop_id FROM bookings WHERE id = ?), ?, ?, ?, ?, ?, ?)`).run(bid, bid, kind, amount, method, note, at)
-    && app.db.prepare(`UPDATE bookings SET ${kind === 'payment' ? 'paid_amount' : 'refunded_amount'} = ${kind === 'payment' ? 'paid_amount' : 'refunded_amount'} + ?,
+    && await app.db.prepare(`UPDATE bookings SET ${kind === 'payment' ? 'paid_amount' : 'refunded_amount'} = ${kind === 'payment' ? 'paid_amount' : 'refunded_amount'} + ?,
       payment_status = 'paid' WHERE id = ?`).run(amount, bid);
-  const id = (email) => app.db.prepare('SELECT id FROM users WHERE email = ?').get(email).id;
-  const x = id('cust@a.local');
-  const y = Number(app.db.prepare("INSERT INTO users (role, name, email, password_hash) VALUES ('customer', 'Yam', 'y@a.local', 'x')").run().lastInsertRowid);
-  const z = Number(app.db.prepare("INSERT INTO users (role, name, email, password_hash) VALUES ('customer', 'Zed', 'z@a.local', 'x')").run().lastInsertRowid);
-  ins(x, 1, 'Haircut', '2026-04-10', 500, 'completed', 'online'); // X has been before
-  const w = ins(x, 1, 'Haircut', '2026-04-30', 120, 'completed', 'online');
-  pay(w, 'payment', 50, 'cash', '2026-04-30T18:10:00.000Z'); // 23:55 on 30 April, shop time
-  pay(w, 'payment', 70, 'cash', '2026-04-30T18:20:00.000Z'); // 00:05 on 1 May, shop time
-  const a = ins(x, 1, 'Haircut', '2026-05-02', 500, 'completed', 'online');
-  pay(a, 'payment', 500, 'cash', '2026-05-02T06:00:00.000Z', '=HYPERLINK("http://evil.example")');
-  const b = ins(y, 2, 'Beard', '2026-05-03', 300, 'completed', 'walk_in');
-  pay(b, 'payment', 300, 'esewa', '2026-05-03T06:00:00.000Z');
-  pay(b, 'refund', 100, 'cash', '2026-05-03T07:00:00.000Z', 'Uneven, "sorry"');
-  ins(y, 2, 'Beard', '2026-05-04', 300, 'cancelled', 'online');
-  ins(z, 1, 'Haircut', '2026-05-05', 400, 'noshow', 'phone');
-  ins(z, 1, 'Haircut', '2026-05-06', 400, 'completed', 'phone'); // no payment recorded
+  const id = async (email) => (await app.db.prepare('SELECT id FROM users WHERE email = ?').get(email)).id;
+  const x = await id('cust@a.local');
+  const y = Number((await app.db.prepare("INSERT INTO users (role, name, email, password_hash) VALUES ('customer', 'Yam', 'y@a.local', 'x')").run()).lastInsertRowid);
+  const z = Number((await app.db.prepare("INSERT INTO users (role, name, email, password_hash) VALUES ('customer', 'Zed', 'z@a.local', 'x')").run()).lastInsertRowid);
+  await ins(x, 1, 'Haircut', '2026-04-10', 500, 'completed', 'online'); // X has been before
+  const w = await ins(x, 1, 'Haircut', '2026-04-30', 120, 'completed', 'online');
+  await pay(w, 'payment', 50, 'cash', '2026-04-30T18:10:00.000Z'); // 23:55 on 30 April, shop time
+  await pay(w, 'payment', 70, 'cash', '2026-04-30T18:20:00.000Z'); // 00:05 on 1 May, shop time
+  const a = await ins(x, 1, 'Haircut', '2026-05-02', 500, 'completed', 'online');
+  await pay(a, 'payment', 500, 'cash', '2026-05-02T06:00:00.000Z', '=HYPERLINK("http://evil.example")');
+  const b = await ins(y, 2, 'Beard', '2026-05-03', 300, 'completed', 'walk_in');
+  await pay(b, 'payment', 300, 'esewa', '2026-05-03T06:00:00.000Z');
+  await pay(b, 'refund', 100, 'cash', '2026-05-03T07:00:00.000Z', 'Uneven, "sorry"');
+  await ins(y, 2, 'Beard', '2026-05-04', 300, 'cancelled', 'online');
+  await ins(z, 1, 'Haircut', '2026-05-05', 400, 'noshow', 'phone');
+  await ins(z, 1, 'Haircut', '2026-05-06', 400, 'completed', 'phone'); // no payment recorded
 }
 const WEEK = '/analytics?range=custom&from=2026-05-01&to=2026-05-07';
 
@@ -117,7 +118,7 @@ test('CSV export: payments and bookings, safe to open in a spreadsheet', async (
   assert.ok(!/@a\.local|9800000000/.test(r.text), 'no emails or phone numbers');
   const bk = await owner.call('GET', `/api/owner/analytics/export?range=custom&from=2026-05-01&to=2026-05-07&type=bookings`);
   assert.equal(bk.text.trim().split('\r\n').length, 6, 'header + 5 bookings');
-  assert.ok(app.db.prepare("SELECT 1 FROM audit WHERE action = 'analytics.export'").get(), 'exports are audited');
+  assert.ok(await app.db.prepare("SELECT 1 FROM audit WHERE action = 'analytics.export'").get(), 'exports are audited');
 });
 
 test('only owners and admin see money; each owner only their own shop', async () => {
@@ -125,11 +126,11 @@ test('only owners and admin see money; each owner only their own shop', async ()
   B = (await admin.call('POST', '/api/admin/shops', { name: 'Other Shop' })).data.id;
   await admin.call('POST', '/api/admin/users', { role: 'owner', name: 'Owner B', email: 'owner-b@a.local', password: PW, shopId: B });
   const bb = (await admin.call('POST', '/api/admin/users', { role: 'barber', name: 'Barber B', email: 'barber-b@a.local', password: PW, shopId: B })).data.id;
-  const barberB = app.db.prepare('SELECT id FROM barbers WHERE user_id = ?').get(bb).id;
-  const cust = app.db.prepare("SELECT id FROM users WHERE email = 'cust@a.local'").get().id;
-  const bid = Number(app.db.prepare(`INSERT INTO bookings (shop_id, ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points, status)
-    VALUES (?, 'ANB1', ?, ?, 1, 'Fade', '2026-05-03', 600, 30, 9000, 0, 'completed')`).run(B, cust, barberB).lastInsertRowid);
-  app.db.prepare("INSERT INTO payments (shop_id, booking_id, kind, amount, method, created_at) VALUES (?, ?, 'payment', 9000, 'card', '2026-05-03T06:00:00.000Z')").run(B, bid);
+  const barberB = (await app.db.prepare('SELECT id FROM barbers WHERE user_id = ?').get(bb)).id;
+  const cust = (await app.db.prepare("SELECT id FROM users WHERE email = 'cust@a.local'").get()).id;
+  const bid = Number((await app.db.prepare(`INSERT INTO bookings (shop_id, ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points, status)
+    VALUES (?, 'ANB1', ?, ?, 1, 'Fade', '2026-05-03', 600, 30, 9000, 0, 'completed')`).run(B, cust, barberB)).lastInsertRowid);
+  await app.db.prepare("INSERT INTO payments (shop_id, booking_id, kind, amount, method, created_at) VALUES (?, ?, 'payment', 9000, 'card', '2026-05-03T06:00:00.000Z')").run(B, bid);
 
   const ownerA = client(); await ownerA.login('owner@a.local');
   for (const h of [{}, { 'X-Shop': String(B) }]) {

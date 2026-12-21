@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { createApp } from '../src/app.js';
+import { testConfig, stop, dropDbs } from './helpers.js';
 import { hashPassword } from '../src/security.js';
 import { shopNow, addDays } from '../src/time.js';
 import { qrMatrix } from '../public/js/qr.js';
@@ -14,14 +15,14 @@ const PW = 'correct-horse-1';
 let app, base;
 
 before(async () => {
-  app = createApp({ port: 0, host: '127.0.0.1', dbFile: ':memory:', publicDir: path.resolve('public'), secure: false, trustProxy: false, origin: '', production: false, rateFactor: 100 });
+  app = await createApp(await testConfig());
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${app.server.address().port}`;
   for (const [role, email] of [['admin', 'admin@f.local'], ['owner', 'owner@f.local'], ['barber', 'barber@f.local'], ['customer', 'cust@f.local']])
-    app.db.prepare('INSERT INTO users (role, name, email, phone, password_hash) VALUES (?, ?, ?, ?, ?)').run(role, role, email, '9800000000', await hashPassword(PW));
-  app.db.prepare("UPDATE barbers SET user_id = (SELECT id FROM users WHERE email = 'barber@f.local') WHERE id = 1").run();
+    await app.db.prepare('INSERT INTO users (role, name, email, phone, password_hash) VALUES (?, ?, ?, ?, ?)').run(role, role, email, '9800000000', await hashPassword(PW));
+  await app.db.prepare("UPDATE barbers SET user_id = (SELECT id FROM users WHERE email = 'barber@f.local') WHERE id = 1").run();
 });
-after(() => { app.server.close(); app.server.closeAllConnections?.(); });
+after(async () => { await stop(app); await dropDbs(); });
 
 function client(origin) {
   let cookie = '', csrf = '';
@@ -36,7 +37,7 @@ function client(origin) {
   };
   return { call, async login(email, scope = 'auth') { await call('POST', `/api/${scope}/login`, { email, password: PW }); csrf = (await call('GET', `/api/${scope}/me`)).data.csrf; } };
 }
-const row = (sql, ...a) => app.db.prepare(sql).get(...a);
+const row = async (sql, ...a) => await app.db.prepare(sql).get(...a);
 const visitId = (n) => `visit-${String(n).padStart(12, '0')}`;
 const event = (c, name, visit, via, headers) => c.call('POST', '/api/public/events', { name, visit, via }, headers);
 const today = () => shopNow('Asia/Kathmandu').date;
@@ -46,7 +47,7 @@ test('events are anonymous, checked, and counted once per visit', async () => {
   const anon = client();
   assert.equal((await event(anon, 'shop_viewed', visitId(1))).status, 200);
   assert.equal((await event(anon, 'shop_viewed', visitId(1))).status, 200);
-  assert.equal(row("SELECT COUNT(*) AS n FROM events WHERE visit = ?", visitId(1)).n, 1, 'a reload is not a second visit');
+  assert.equal((await row("SELECT COUNT(*) AS n FROM events WHERE visit = ?", visitId(1))).n, 1, 'a reload is not a second visit');
   assert.equal((await event(anon, 'booking_confirmed', visitId(1))).status, 400, 'only the server records bookings');
   assert.equal((await event(anon, 'shop_viewed', 'short')).status, 400);
   assert.equal((await event(anon, 'shop_viewed', 'x'.repeat(20) + '<script>')).status, 400);
@@ -54,7 +55,7 @@ test('events are anonymous, checked, and counted once per visit', async () => {
   // Even a signed-in customer's events carry nothing about them.
   const cust = client(); await cust.login('cust@f.local');
   await event(cust, 'service_selected', visitId(1));
-  const cols = app.db.prepare('PRAGMA table_info(events)').all().map((c) => c.name).sort();
+  const cols = (await app.db.prepare("SELECT column_name AS name FROM information_schema.columns WHERE table_name = 'events'").all()).map((c) => c.name).sort();
   assert.deepEqual(cols, ['campaign', 'channel', 'created_at', 'id', 'medium', 'name', 'shop_id', 'source', 'visit']);
 });
 
@@ -72,10 +73,10 @@ test('where a visit came from: QR, social, campaign, search, other sites, direct
   ];
   for (const [i, [via, channel, campaign]] of cases.entries()) {
     await event(anon, 'shop_viewed', visitId(100 + i), via);
-    const e = row('SELECT channel, campaign, source FROM events WHERE visit = ?', visitId(100 + i));
+    const e = await row('SELECT channel, campaign, source FROM events WHERE visit = ?', visitId(100 + i));
     assert.equal(e.channel, channel, JSON.stringify(via)); assert.equal(e.campaign, campaign, JSON.stringify(via));
   }
-  assert.equal(row('SELECT source FROM events WHERE visit = ?', visitId(103)).source, 'google.com', 'only the site name is kept');
+  assert.equal((await row('SELECT source FROM events WHERE visit = ?', visitId(103))).source, 'google.com', 'only the site name is kept');
 });
 
 test('a QR visit that books and is completed shows up all the way through the funnel', async () => {
@@ -96,8 +97,8 @@ test('a QR visit that books and is completed shows up all the way through the fu
   const booked = b.status === 200 ? b : await cust.call('POST', '/api/bookings', { barberId: 1, serviceId: 1, date: addDays(today(), 1), start: 600, via });
   assert.equal(booked.status, 200, JSON.stringify(booked.data));
   const bid = booked.data.booking.id;
-  assert.deepEqual({ ...row('SELECT channel, campaign FROM bookings WHERE id = ?', bid) }, { channel: 'qr', campaign: 'window-poster' });
-  const conf = row("SELECT * FROM events WHERE name = 'booking_confirmed' ORDER BY id DESC LIMIT 1");
+  assert.deepEqual({ ...await row('SELECT channel, campaign FROM bookings WHERE id = ?', bid) }, { channel: 'qr', campaign: 'window-poster' });
+  const conf = await row("SELECT * FROM events WHERE name = 'booking_confirmed' ORDER BY id DESC LIMIT 1");
   assert.equal(conf.visit, null, 'the booking is never linked to the browsing visit');
   assert.equal(conf.campaign, 'window-poster');
 
@@ -110,10 +111,10 @@ test('a QR visit that books and is completed shows up all the way through the fu
   assert.equal(f.channels.find((c) => c.channel === 'qr').booked, 1);
 
   // Completed (staff can only close it on its day, so move it to today for the test).
-  app.db.prepare('UPDATE bookings SET date = ? WHERE id = ?').run(today(), bid);
+  await app.db.prepare('UPDATE bookings SET date = ? WHERE id = ?').run(today(), bid);
   assert.equal((await owner.call('POST', `/api/bookings/${bid}/status`, { status: 'completed' })).status, 200);
-  assert.ok(row("SELECT 1 FROM events WHERE name = 'booking_completed' AND campaign = 'window-poster'"));
-  await owner.call('POST', `/api/bookings/${bid}/payments`, { amount: row('SELECT price FROM bookings WHERE id = ?', bid).price, method: 'cash' });
+  assert.ok(await row("SELECT 1 FROM events WHERE name = 'booking_completed' AND campaign = 'window-poster'"));
+  await owner.call('POST', `/api/bookings/${bid}/payments`, { amount: (await row('SELECT price FROM bookings WHERE id = ?', bid)).price, method: 'cash' });
   f = await funnelOf(owner);
   assert.equal(f.campaigns.find((c) => c.campaign === 'window-poster').completed, 1);
   assert.ok(f.campaigns.find((c) => c.campaign === 'window-poster').revenue > 0);
@@ -125,7 +126,7 @@ test('each shop sees only its own funnel and QR codes; barbers see none', async 
   await admin.call('POST', '/api/admin/users', { role: 'owner', name: 'Owner Two', email: 'owner2@f.local', password: PW, shopId: B });
   const anon = client();
   await event(anon, 'shop_viewed', visitId(301), { source: 'qr', medium: 'qr', campaign: 'b-only' }, { 'X-Shop': 'funnel-two' });
-  assert.equal(row('SELECT shop_id FROM events WHERE visit = ?', visitId(301)).shop_id, B);
+  assert.equal((await row('SELECT shop_id FROM events WHERE visit = ?', visitId(301))).shop_id, B);
   const ownerA = client(); await ownerA.login('owner@f.local');
   const ownerB = client(); await ownerB.login('owner2@f.local');
   assert.ok(!(await funnelOf(ownerA)).campaigns.some((c) => c.campaign === 'b-only'));

@@ -39,25 +39,25 @@ export function encryptPush(payload, p256dhB64u, authB64u) {
   return Buffer.concat([header, asPublic, body]);
 }
 
-export function createNotifier({ db, config, shopOf, shopIds }) {
+export async function createNotifier({ db, config, shopOf, shopIds }) {
   const q = (sql) => db.prepare(sql);
-  const kvGet = (k) => q('SELECT v FROM kv WHERE k = ?').get(k)?.v;
-  const kvSet = (k, v) => q('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(k, v);
+  const kvGet = async (k) => (await q('SELECT v FROM kv WHERE k = ?').get(k))?.v;
+  const kvSet = async (k, v) => await q('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(k, v);
 
   // VAPID key pair, made once and kept in the database (or given in the environment).
   let vapid;
   {
-    let jwk = process.env.VAPID_PRIVATE_JWK ? JSON.parse(process.env.VAPID_PRIVATE_JWK) : kvGet('vapid') && JSON.parse(kvGet('vapid'));
+    let jwk = process.env.VAPID_PRIVATE_JWK ? JSON.parse(process.env.VAPID_PRIVATE_JWK) : await kvGet('vapid') && JSON.parse(await kvGet('vapid'));
     if (!jwk) {
       jwk = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'jwk' });
-      kvSet('vapid', JSON.stringify(jwk));
+      await kvSet('vapid', JSON.stringify(jwk));
     }
     const key = crypto.createPrivateKey({ key: jwk, format: 'jwk' });
     const pub = Buffer.concat([Buffer.from([4]), fromB64u(jwk.x), fromB64u(jwk.y)]);
     vapid = { key, publicKey: b64u(pub) };
   }
-  let secret = kvGet('secret');
-  if (!secret) { secret = crypto.randomBytes(32).toString('hex'); kvSet('secret', secret); }
+  let secret = await kvGet('secret');
+  if (!secret) { secret = crypto.randomBytes(32).toString('hex'); await kvSet('secret', secret); }
 
   const subject = () => process.env.VAPID_SUBJECT || (process.env.ADMIN_EMAIL ? 'mailto:' + process.env.ADMIN_EMAIL : config.origin ? 'https://' + config.origin : 'mailto:admin@irissalon.local');
   function vapidHeader(endpoint) {
@@ -76,7 +76,7 @@ export function createNotifier({ db, config, shopOf, shopIds }) {
         headers: { Authorization: vapidHeader(sub.endpoint), 'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream', TTL: '86400', Urgency: 'high' },
         body, signal: AbortSignal.timeout(10_000),
       });
-      if (res.status === 404 || res.status === 410) q('DELETE FROM push_subs WHERE id = ?').run(sub.id);
+      if (res.status === 404 || res.status === 410) await q('DELETE FROM push_subs WHERE id = ?').run(sub.id);
       else if (!res.ok) console.warn('Push refused', res.status, new URL(sub.endpoint).host);
       return res.status;
     } catch (e) { console.warn('Push failed', e.message); return 0; }
@@ -87,7 +87,7 @@ export function createNotifier({ db, config, shopOf, shopIds }) {
   async function sendMail(to, subjectLine, text, extraHtml = '', shopId = 1) {
     if (!mailReady() || !to || to.endsWith('@invalid')) return false;
     const esc = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-    const name = shopOf(shopId).name;
+    const name = (await shopOf(shopId)).name;
     const html = `<div style="font-family:system-ui,sans-serif;max-width:520px;margin:auto;padding:24px;background:#071518;color:#eef7f6;border-radius:16px">
       <div style="height:6px;border-radius:3px;background:repeating-linear-gradient(120deg,#e2382f 0 14px,#fff 14px 28px,#1d4fa3 28px 42px,#fff 42px 56px)"></div>
       <h2 style="margin:18px 0 8px">${esc(subjectLine)}</h2><p style="font-size:16px;line-height:1.5">${esc(text).replace(/\n/g, '<br>')}</p>${extraHtml}
@@ -106,36 +106,37 @@ export function createNotifier({ db, config, shopOf, shopIds }) {
   const unsubToken = (uid) => hmac(secret, 'unsub:' + uid).toString('base64url').slice(0, 32);
 
   // Save to the inbox, then push to every device the person turned notifications on for.
-  function notify(userId, { title, body, url = '/app', email = true, emailExtra = '', shopId }) {
-    const u = q('SELECT id, email, active, email_notes, shop_id FROM users WHERE id = ?').get(userId);
+  async function notify(userId, { title, body, url = '/app', email = true, emailExtra = '', shopId }) {
+    const u = await q('SELECT id, email, active, email_notes, shop_id FROM users WHERE id = ?').get(userId);
     if (!u || !u.active) return;
-    q('INSERT INTO notifications (user_id, title, body, url) VALUES (?, ?, ?, ?)').run(u.id, title.slice(0, 120), body.slice(0, 500), url);
-    q('DELETE FROM notifications WHERE user_id = ? AND id NOT IN (SELECT id FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 200)').run(u.id, u.id);
-    const subs = q('SELECT * FROM push_subs WHERE user_id = ?').all(u.id);
+    await q('INSERT INTO notifications (user_id, title, body, url) VALUES (?, ?, ?, ?)').run(u.id, title.slice(0, 120), body.slice(0, 500), url);
+    await q('DELETE FROM notifications WHERE user_id = ? AND id NOT IN (SELECT id FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 200)').run(u.id, u.id);
+    const subs = await q('SELECT * FROM push_subs WHERE user_id = ?').all(u.id);
     const work = subs.map((s) => sendPush(s, { title, body, url, tag: url }));
     if (email && u.email_notes) work.push(sendMail(u.email, title, body, emailExtra, shopId ?? u.shop_id));
-    return Promise.allSettled(work);
+    // Push and email are not awaited here: callers get control back once the inbox row is saved.
+    return { sent: Promise.allSettled(work) };
   }
 
   // The barber in the chair plus the owners of that barber's shop. Owners of other shops never hear about it.
-  const staffFor = (barberId) => [
-    ...q("SELECT u.id FROM barbers b JOIN users u ON u.id = b.user_id WHERE b.id = ? AND u.active = 1").all(barberId).map((x) => x.id),
-    ...q("SELECT u.id FROM users u JOIN barbers b ON b.shop_id = u.shop_id WHERE b.id = ? AND u.role = 'owner' AND u.active = 1").all(barberId).map((x) => x.id),
+  const staffFor = async (barberId) => [
+    ...(await q("SELECT u.id FROM barbers b JOIN users u ON u.id = b.user_id WHERE b.id = ? AND u.active = 1").all(barberId)).map((x) => x.id),
+    ...(await q("SELECT u.id FROM users u JOIN barbers b ON b.shop_id = u.shop_id WHERE b.id = ? AND u.role = 'owner' AND u.active = 1").all(barberId)).map((x) => x.id),
   ];
   const niceDay = (d) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-GB', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' });
-  const once = (key) => q('INSERT OR IGNORE INTO notify_log (key) VALUES (?)').run(key).changes > 0;
+  const once = async (key) => (await q('INSERT INTO notify_log (key) VALUES (?) ON CONFLICT DO NOTHING').run(key)).changes > 0;
 
   // ---------- events from bookings ----------
-  function bookingEvent(kind, b, { by } = {}) {
-    const c = q('SELECT name, phone FROM users WHERE id = ?').get(b.customer_id) || {};
-    const barber = q('SELECT name FROM barbers WHERE id = ?').get(b.barber_id)?.name || 'your barber';
+  async function bookingEvent(kind, b, { by } = {}) {
+    const c = await q('SELECT name, phone FROM users WHERE id = ?').get(b.customer_id) || {};
+    const barber = (await q('SELECT name FROM barbers WHERE id = ?').get(b.barber_id))?.name || 'your barber';
     const when = `${niceDay(b.date)}, ${hm(b.start_min)}`;
     if (kind === 'created') {
-      for (const id of new Set(staffFor(b.barber_id))) notify(id, { title: `New booking: ${when}`, body: `${c.name} (${c.phone}) booked ${b.service} with ${barber}.${b.note ? ` Note: “${b.note}”` : ''}`, url: '/app#desk', shopId: b.shop_id });
+      for (const id of new Set(await staffFor(b.barber_id))) await notify(id, { title: `New booking: ${when}`, body: `${c.name} (${c.phone}) booked ${b.service} with ${barber}.${b.note ? ` Note: “${b.note}”` : ''}`, url: '/app#desk', shopId: b.shop_id });
     }
     if (kind === 'cancelled') {
-      for (const id of new Set(staffFor(b.barber_id))) if (id !== by) notify(id, { title: `Cancelled: ${when}`, body: `${c.name}'s ${b.service} with ${barber} was cancelled. The time is free again.`, url: '/app#desk', shopId: b.shop_id });
-      if (by !== b.customer_id) notify(b.customer_id, { title: 'Your booking was cancelled', body: `The shop cancelled your ${b.service} with ${barber} on ${when}. Sorry about that! Pick a new time in the app.`, url: '/app#book', shopId: b.shop_id });
+      for (const id of new Set(await staffFor(b.barber_id))) if (id !== by) await notify(id, { title: `Cancelled: ${when}`, body: `${c.name}'s ${b.service} with ${barber} was cancelled. The time is free again.`, url: '/app#desk', shopId: b.shop_id });
+      if (by !== b.customer_id) await notify(b.customer_id, { title: 'Your booking was cancelled', body: `The shop cancelled your ${b.service} with ${barber} on ${when}. Sorry about that! Pick a new time in the app.`, url: '/app#book', shopId: b.shop_id });
     }
   }
 
@@ -157,49 +158,50 @@ export function createNotifier({ db, config, shopOf, shopIds }) {
   const joke = (vars) => JOKES[crypto.randomInt(JOKES.length)].replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? '');
 
   // One pass per active shop: each runs on its own clock and opening hours.
-  function tick(at = new Date()) {
-    for (const id of shopIds()) {
-      try { tickShop(shopOf(id), at); } catch (e) { console.error('Scheduler, shop', id, e); }
+  async function tick(at = new Date()) {
+    for (const id of await shopIds()) {
+      try { await tickShop(await shopOf(id), at); } catch (e) { console.error('Scheduler, shop', id, e); }
     }
   }
 
-  function tickShop(s, at) {
+  async function tickShop(s, at) {
     const now = shopNow(s.tz, at), today = now.date;
-    if (s.closedDays.includes(dow(today))) return tickReminders(s, now);
+    if (s.closedDays.includes(dow(today))) return await tickReminders(s, now);
     // Morning summary for each barber, an hour before opening (or as soon as the server is up after that).
     if (now.min >= s.open - 60 && now.min < s.close) {
-      for (const br of q('SELECT b.id, b.name, b.user_id FROM barbers b WHERE b.active = 1 AND b.user_id IS NOT NULL AND b.shop_id = ?').all(s.id)) {
-        const list = q("SELECT start_min, service, mins, customer_id FROM bookings WHERE barber_id = ? AND date = ? AND status = 'booked' AND start_min >= ? ORDER BY start_min").all(br.id, today, now.min);
-        if (!list.length || !once(`day:${br.id}:${today}`)) continue;
-        const lines = list.map((x) => `${hm(x.start_min)} ${x.service} · ${q('SELECT name FROM users WHERE id = ?').get(x.customer_id)?.name || 'Customer'}`);
-        notify(br.user_id, { title: `Today: ${list.length} cut${list.length === 1 ? '' : 's'} booked`, body: lines.join('\n'), url: '/app#desk', shopId: s.id });
+      for (const br of await q('SELECT b.id, b.name, b.user_id FROM barbers b WHERE b.active = 1 AND b.user_id IS NOT NULL AND b.shop_id = ?').all(s.id)) {
+        const list = await q("SELECT start_min, service, mins, customer_id FROM bookings WHERE barber_id = ? AND date = ? AND status = 'booked' AND start_min >= ? ORDER BY start_min").all(br.id, today, now.min);
+        if (!list.length || !await once(`day:${br.id}:${today}`)) continue;
+        const lines = [];
+        for (const x of list) lines.push(`${hm(x.start_min)} ${x.service} · ${(await q('SELECT name FROM users WHERE id = ?').get(x.customer_id))?.name || 'Customer'}`);
+        await notify(br.user_id, { title: `Today: ${list.length} cut${list.length === 1 ? '' : 's'} booked`, body: lines.join('\n'), url: '/app#desk', shopId: s.id });
       }
     }
     // Heads-up 15 minutes before each cut.
-    for (const b of q("SELECT b.*, br.user_id AS barber_user FROM bookings b JOIN barbers br ON br.id = b.barber_id WHERE b.shop_id = ? AND b.date = ? AND b.status = 'booked' AND b.start_min > ? AND b.start_min <= ? AND br.user_id IS NOT NULL").all(s.id, today, now.min, now.min + 15)) {
-      if (!once(`soon:${b.id}`)) continue;
-      const c = q('SELECT name FROM users WHERE id = ?').get(b.customer_id);
-      notify(b.barber_user, { title: `Next up at ${hm(b.start_min)}: ${c?.name || 'Customer'}`, body: `${b.service}, ${b.mins} min.${b.note ? ` Note: “${b.note}”` : ''}`, url: '/app#desk', email: false, shopId: s.id });
+    for (const b of await q("SELECT b.*, br.user_id AS barber_user FROM bookings b JOIN barbers br ON br.id = b.barber_id WHERE b.shop_id = ? AND b.date = ? AND b.status = 'booked' AND b.start_min > ? AND b.start_min <= ? AND br.user_id IS NOT NULL").all(s.id, today, now.min, now.min + 15)) {
+      if (!await once(`soon:${b.id}`)) continue;
+      const c = await q('SELECT name FROM users WHERE id = ?').get(b.customer_id);
+      await notify(b.barber_user, { title: `Next up at ${hm(b.start_min)}: ${c?.name || 'Customer'}`, body: `${b.service}, ${b.mins} min.${b.note ? ` Note: “${b.note}”` : ''}`, url: '/app#desk', email: false, shopId: s.id });
     }
-    tickReminders(s, now);
+    await tickReminders(s, now);
   }
 
   // "Time for a cut" nudges, a set number of days after the last visit to this shop. Sent in the daytime only.
-  function tickReminders(s, now) {
+  async function tickReminders(s, now) {
     if (!s.remindDays || now.min < 10 * 60 || now.min > 19 * 60) return;
     const cutoff = addDays(now.date, -s.remindDays);
-    const rows = q(`SELECT u.id, u.name, MAX(b.date) AS last FROM users u JOIN bookings b ON b.customer_id = u.id AND b.status = 'completed' AND b.shop_id = ?
-      WHERE u.role = 'customer' AND u.active = 1 AND u.reminders = 1 GROUP BY u.id HAVING last <= ? AND last >= ?`).all(s.id, cutoff, addDays(cutoff, -60));
+    const rows = await q(`SELECT u.id, u.name, MAX(b.date) AS last FROM users u JOIN bookings b ON b.customer_id = u.id AND b.status = 'completed' AND b.shop_id = ?
+      WHERE u.role = 'customer' AND u.active = 1 AND u.reminders = 1 GROUP BY u.id HAVING MAX(b.date) <= ? AND MAX(b.date) >= ?`).all(s.id, cutoff, addDays(cutoff, -60));
     for (const u of rows) {
-      const upcoming = q("SELECT 1 FROM bookings WHERE customer_id = ? AND shop_id = ? AND status = 'booked' AND (date > ? OR (date = ? AND start_min > ?))").get(u.id, s.id, now.date, now.date, now.min);
+      const upcoming = await q("SELECT 1 FROM bookings WHERE customer_id = ? AND shop_id = ? AND status = 'booked' AND (date > ? OR (date = ? AND start_min > ?))").get(u.id, s.id, now.date, now.date, now.min);
       // Shop 1 keeps the key format from before shops existed, so nobody gets a reminder twice after the upgrade.
-      if (upcoming || !once(s.id === 1 ? `cut:${u.id}:${u.last}` : `cut:${s.id}:${u.id}:${u.last}`)) continue;
-      const lastB = q("SELECT br.name FROM bookings b JOIN barbers br ON br.id = b.barber_id WHERE b.customer_id = ? AND b.shop_id = ? AND b.status = 'completed' ORDER BY b.date DESC, b.start_min DESC").get(u.id, s.id);
+      if (upcoming || !await once(s.id === 1 ? `cut:${u.id}:${u.last}` : `cut:${s.id}:${u.id}:${u.last}`)) continue;
+      const lastB = await q("SELECT br.name FROM bookings b JOIN barbers br ON br.id = b.barber_id WHERE b.customer_id = ? AND b.shop_id = ? AND b.status = 'completed' ORDER BY b.date DESC, b.start_min DESC").get(u.id, s.id);
       const days = Math.round((Date.parse(now.date) - Date.parse(u.last)) / 864e5);
       const first = u.name.split(' ')[0];
       const body = joke({ name: first, barber: lastB?.name || 'Your barber', days, mm: Math.round(days * 0.4) });
       const unsub = siteUrl(`/api/unsubscribe?u=${u.id}&t=${unsubToken(u.id)}`);
-      notify(u.id, {
+      await notify(u.id, {
         title: `Time for a fresh cut, ${first}? ✂️`, body, url: s.id === 1 ? '/app#book' : `/app?shop=${encodeURIComponent(s.slug)}#book`, shopId: s.id,
         emailExtra: `<p><a href="${siteUrl(s.id === 1 ? '/app#book' : `/app?shop=${encodeURIComponent(s.slug)}#book`)}" style="display:inline-block;background:#e2382f;color:#fff;padding:12px 22px;border-radius:99px;text-decoration:none;font-weight:700">Book a chair</a></p>
           <p style="font-size:12px;color:#6f9196">Don't want these? <a style="color:#6f9196" href="${unsub}">Turn off haircut reminders</a>.</p>`,
@@ -208,7 +210,7 @@ export function createNotifier({ db, config, shopOf, shopIds }) {
   }
 
   function start() {
-    const run = () => { try { tick(); } catch (e) { console.error('Scheduler', e); } };
+    const run = async () => { try { await tick(); } catch (e) { console.error('Scheduler', e); } };
     setTimeout(run, 5_000).unref();
     setInterval(run, 60_000).unref();
   }
