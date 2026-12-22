@@ -7,7 +7,7 @@ import { registerRoutes } from './routes.js';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 export const SESSION = {
-  app: { cookie: 'sid', absolute: 30 * DAY, idle: 14 * DAY, roles: ['owner', 'barber', 'customer'] },
+  app: { cookie: 'sid', absolute: 30 * DAY, idle: 14 * DAY, roles: ['owner', 'manager', 'receptionist', 'barber', 'customer'] },
   admin: { cookie: 'asid', absolute: 8 * HOUR, idle: 30 * MIN, roles: ['admin'] },
 };
 
@@ -196,6 +196,11 @@ export async function createApp(config = loadConfig()) {
       if (route.opts.roles && !route.opts.roles.includes(s.user.role)) return sendJson(res, 403, { error: 'You do not have access to this.' });
       if (mutating && !safeEqual(req.headers['x-csrf-token'] || '', s.csrf)) return sendJson(res, 403, { error: 'Your session token is out of date. Reload the page.' });
       ctx.session = s; ctx.user = s.user;
+      // Managers and receptionists do what the shop's owner has ticked for their role.
+      if (route.opts.perm && (s.user.role === 'manager' || s.user.role === 'receptionist')) {
+        const row = await db.prepare('SELECT perms FROM shops WHERE id = ?').get(s.user.shopId);
+        if (!row?.perms?.[s.user.role]?.[route.opts.perm]) return sendJson(res, 403, { error: 'Your role does not include this. Ask the owner.' });
+      }
       if (s.impersonator && mutating) {
         if (pathname === '/api/auth/password') return sendJson(res, 403, { error: 'A support session cannot change the owner\'s password.' });
         // Written before the change runs, so even a failed attempt is on record under the admin's name.
@@ -206,7 +211,7 @@ export async function createApp(config = loadConfig()) {
     if (mutating) ctx.body = await readJson(req);
     // Owners and barbers act for one shop only: every query in their request is pinned to it, and row-level security
     // in the database refuses rows from any other shop. Everyone else (admin, customers, visitors) may span shops.
-    const shop = ctx.user && (ctx.user.role === 'owner' || ctx.user.role === 'barber') ? ctx.user.shopId : null;
+    const shop = ctx.user && ['owner', 'manager', 'receptionist', 'barber'].includes(ctx.user.role) ? ctx.user.shopId : null;
     const out = await db.scope(shop, () => route.handler(ctx));
     if (!res.headersSent) sendJson(res, 200, out ?? { ok: true });
   }

@@ -1,4 +1,4 @@
-import { $, $$, esc, api, setCsrf, setShop, currentShop, toast, fail, openDialog, closeDialog, confirmBox, formData, busy, boot, niceDate, addDays, money, when, plural, hm, initials } from './ui.js';
+import { $, $$, esc, api, setCsrf, setShop, currentShop, toast, fail, openDialog, closeDialog, confirmBox, formData, busy, boot, niceDate, addDays, money, when, plural, hm, initials, rupees, toPaisa } from './ui.js';
 import { floatField } from './fx.js';
 import { shopForm, readShopForm } from './shopform.js';
 import { growthView } from './growth.js';
@@ -345,7 +345,7 @@ function itemDialog(k, id) {
   const F = (n, l, v, a = '') => `<label class="field">${l}<input name="${n}" value="${esc(v ?? '')}" ${a}></label>`;
   const body = k === 'services'
     ? `${F('name', 'Service', x.name, 'required maxlength="60"')}${F('blurb', 'Description', x.blurb, 'maxlength="160"')}
-      <div class="two"><label class="field">Minutes<select name="mins">${[30, 60, 90, 120, 150, 180, 210, 240].map((m) => `<option ${m === (x.mins || 30) ? 'selected' : ''}>${m}</option>`).join('')}</select></label>${F('price', 'Price', x.price ?? 0, 'type="number" min="0" required')}</div>
+      <div class="two"><label class="field">Minutes<select name="mins">${[30, 60, 90, 120, 150, 180, 210, 240].map((m) => `<option ${m === (x.mins || 30) ? 'selected' : ''}>${m}</option>`).join('')}</select></label>${F('price', 'Price', rupees(x.price ?? 0), 'inputmode="decimal" required')}</div>
       ${F('points', 'Points earned', x.points ?? 0, 'type="number" min="0" required')}`
     : `${F('name', 'Reward', x.name, 'required maxlength="60"')}${F('cost', 'Points needed', x.cost ?? 100, 'type="number" min="1" required')}`;
   openDialog(`<form class="stack" id="fItem"><h2>${isNew ? 'Add' : 'Edit'} ${k === 'services' ? 'service' : 'reward'}</h2>${body}
@@ -355,7 +355,7 @@ function itemDialog(k, id) {
   f.addEventListener('submit', (e) => {
     e.preventDefault();
     const d = formData(f);
-    if (k === 'services') d.mins = Number(d.mins);
+    if (k === 'services') { d.mins = Number(d.mins); d.price = toPaisa(d.price); }
     busy(f.querySelector('button.go'), async () => {
       await api(isNew ? 'POST' : 'PATCH', `/api/admin/${k}${isNew ? '' : '/' + id}`, d);
       closeDialog(); toast('Saved.'); await VIEWS.menu();

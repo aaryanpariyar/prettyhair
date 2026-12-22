@@ -59,7 +59,7 @@ test('the release now in production (one shop) copies across whole, and the app 
   const shop = await one('SELECT * FROM shops');
   assert.equal(shop.id, 1); assert.equal(shop.name, 'Iris Salon'); assert.equal(shop.notice, 'Closed Saturday'); assert.equal(shop.slug, 'iris-salon');
   const b = await one("SELECT * FROM bookings WHERE ref = 'OLD001'");
-  assert.equal(b.shop_id, 1); assert.equal(b.price, 500); assert.equal(b.payment_status, 'unknown', 'no payments invented'); assert.equal(b.source, 'unknown');
+  assert.equal(b.shop_id, 1); assert.equal(b.price, 50000, 'Rs 500 becomes 50000 paisa'); assert.equal(b.payment_status, 'unknown', 'no payments invented'); assert.equal(b.source, 'unknown');
   assert.equal((await one('SELECT COUNT(*)::int AS n FROM busy')).n, 3, 'two bookings and one block still hold their times');
   assert.deepEqual(await one('SELECT start_min, end_min FROM busy WHERE booking_id = $1', ahead), { start_min: 660, end_min: 720 });
   await c.end();
@@ -111,7 +111,7 @@ test('a many-shop database keeps every shop apart, and a changed copy is caught'
   const c = new pg.Client(url); await c.connect();
   await c.query("SELECT set_config('app.tenant', 'all', false)");
   const rows = async (sql) => (await c.query(sql)).rows;
-  assert.deepEqual(await rows("SELECT shop_id, amount FROM payments"), [{ shop_id: 2, amount: 900 }]);
+  assert.deepEqual(await rows("SELECT shop_id, amount FROM payments"), [{ shop_id: 2, amount: 90000 }]);
   assert.deepEqual(await rows('SELECT DISTINCT shop_id FROM gift_moves'), [{ shop_id: 2 }], 'gift card moves belong to the card\'s shop');
   assert.deepEqual(await rows("SELECT shop_id FROM users WHERE email = 'c@m.local'"), [{ shop_id: 2 }]);
 

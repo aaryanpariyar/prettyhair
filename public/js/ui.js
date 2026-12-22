@@ -41,7 +41,8 @@ export const dowName = (d) => DOW[new Date(d + 'T00:00:00Z').getUTCDay()];
 export const niceDate = (d, opt = {}) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-GB', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short', ...opt });
 export const hm = (m) => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
 export const ampm = (m) => { const h = Math.floor(m / 60), mm = m % 60; return `${((h + 11) % 12) + 1}${mm ? ':' + String(mm).padStart(2, '0') : ''} ${h < 12 ? 'am' : 'pm'}`; };
-export const money = (n, cur = 'Rs') => `${cur} ${Number(n || 0).toLocaleString('en-IN')}`;
+// Shop money is integer paisa too: Rs 500 is 50000.
+export const money = (n, cur = 'Rs') => `${cur} ${(Number(n || 0) / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 export const addDays = (s, n) => { const d = new Date(s + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 export const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 // Platform money is integer paisa (NPR x 100). Typed rupees like "1,699.50" become 169950 without floating point.

@@ -10,7 +10,8 @@ import pg from 'pg';
 const MIGRATIONS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'migrations');
 export const APP_ROLE = 'bookflow_app';
 export const SHOP_TABLES = ['barbers', 'services', 'rewards', 'promos', 'bookings', 'blocks', 'busy', 'redemptions', 'points',
-  'gift_cards', 'gift_moves', 'waitlist', 'events', 'qr_links', 'payments', 'subscriptions', 'invoices', 'invoice_lines', 'platform_payments'];
+  'gift_cards', 'gift_moves', 'waitlist', 'events', 'qr_links', 'payments', 'subscriptions', 'invoices', 'invoice_lines', 'platform_payments',
+  'service_categories', 'service_staff', 'products', 'customers', 'sales', 'sale_items', 'stock_moves'];
 // Shops that come from before plans existed (the SQLite copy, the demo seed) keep every feature and are not invoiced
 // until the admin sets their billing start. Their hours have been in use, so they count as set.
 export const ADOPT_SHOPS = `UPDATE shops SET hours_set = true;
@@ -33,7 +34,7 @@ const PARSERS = {
 const types = { getTypeParser: (oid, format) => PARSERS[oid] || pg.types.getTypeParser(oid, format) };
 
 // Tables without an integer id column. INSERTs into any other table return the new id, like SQLite's lastInsertRowid.
-const NO_ID = new Set(['sessions', 'kv', 'notify_log', 'schema_migrations', 'subscriptions', 'platform']);
+const NO_ID = new Set(['sessions', 'kv', 'notify_log', 'schema_migrations', 'subscriptions', 'platform', 'service_staff', 'presets']);
 const cache = new Map();
 // SQLite-style ? placeholders become $1, $2... (never inside quoted strings).
 function toPg(sql) {
@@ -135,7 +136,8 @@ export const tx = (db, fn) => db.tx(fn);
 
 // Applies each migrations/NNN_name.sql once, in order, each in its own transaction. Safe to run on every start:
 // an advisory lock stops two app instances migrating at the same moment.
-export async function runMigrations(pool) {
+// upTo: stop after this file (the SQLite copy loads its data into the first schema, then runs the rest).
+export async function runMigrations(pool, { upTo = null } = {}) {
   const c = await pool.connect();
   try {
     await c.query('SELECT pg_advisory_lock(727274)');
@@ -150,6 +152,7 @@ export async function runMigrations(pool) {
         await c.query('COMMIT');
         console.log('Migrated', f);
       } catch (e) { await c.query('ROLLBACK'); throw new Error(`Migration ${f} failed: ${e.message}`); }
+      if (f === upTo) break;
     }
     await grantAppRole(c);
   } finally {

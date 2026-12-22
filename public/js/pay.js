@@ -1,5 +1,5 @@
 // Taking payment and giving refunds at the desk. Shared by the owner's and barbers' app and the admin panel.
-import { $, esc, api, toast, openDialog, closeDialog, money, when } from './ui.js';
+import { $, esc, api, toast, openDialog, closeDialog, money, when, rupees, toPaisa } from './ui.js';
 
 export const METHODS = [['cash', 'Cash'], ['esewa', 'eSewa'], ['khalti', 'Khalti'], ['fonepay', 'Fonepay'], ['card', 'Card'], ['bank', 'Bank transfer'], ['gift_card', 'Gift card'], ['other', 'Other']];
 export const METHOD_NAME = { ...Object.fromEntries(METHODS), mixed: 'Mixed' };
@@ -36,7 +36,7 @@ export async function payDialog({ base, id, kind = 'payment', cur, onDone }) {
   openDialog(`<form class="stack" id="fPay"><h2>${refund ? 'Give a refund' : 'Take payment'}</h2>
     <p class="mute">${esc(b.customer?.name || '')} · ${esc(b.service)} · ${esc(money(b.price, cur))}${net ? ` · ${esc(money(net, cur))} paid so far` : ''}</p>
     <label class="field">Amount (${esc(cur)}) <span class="hint">${refund ? `up to ${esc(money(max, cur))}` : `${esc(money(max, cur))} owed`}</span>
-      <input name="amount" type="number" inputmode="numeric" min="1" max="${max}" step="1" required value="${max}"></label>
+      <input name="amount" inputmode="decimal" required value="${rupees(max)}"></label>
     <div class="field">${refund ? 'Given back as' : 'Paid by'}<div class="days-pick">${methods.map(([k, l], i) => `<label><input type="radio" name="method" value="${k}" ${i === 0 ? 'checked' : ''}>${l}</label>`).join('')}</div></div>
     <label class="field" id="giftField" hidden>Gift card code<input name="giftCode" maxlength="12" autocomplete="off" autocapitalize="characters"></label>
     <label class="field">Note <span class="hint">optional${refund ? ', for example why' : ''}</span><input name="note" maxlength="160"></label>
@@ -50,7 +50,7 @@ export async function payDialog({ base, id, kind = 'payment', cur, onDone }) {
     btn.disabled = true;
     try {
       await api('POST', `${base}/bookings/${b.id}/payments`, {
-        kind, amount: Number(f.elements.amount.value), method: f.elements.method.value, note: f.elements.note.value, requestId,
+        kind, amount: toPaisa(f.elements.amount.value), method: f.elements.method.value, note: f.elements.note.value, requestId,
         ...(f.elements.method.value === 'gift_card' ? { giftCode: f.elements.giftCode.value } : {}),
       });
       closeDialog();

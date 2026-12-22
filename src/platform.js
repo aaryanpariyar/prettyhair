@@ -6,6 +6,7 @@ import {
   FEATURES, platformToday, addMonths, cyclePrice, monthlyPrice, mrrMovements, insertInvoice, runBilling, settle, vatOf,
 } from './billing.js';
 import { invoicePdf } from './pdf.js';
+import { applyPreset, checkPreset, PRESET_KIND } from './presets.js';
 
 const ADMIN = { auth: 'admin' };
 const conflict = (m) => new HttpError(409, m);
@@ -62,7 +63,7 @@ export async function registerPlatform(app, { q, audit, makeLogin, shopSlug, sho
         s.archived_at, s.hours_set, ${STATUS} AS status, x.cycle, x.status AS sub_status, x.next_invoice_on, x.trial_ends, x.custom_paisa,
         x.custom_until, x.extra_branches, x.free_months, p.id AS plan_id, p.name AS plan, p.monthly_paisa, p.annual_paisa,
         (SELECT MAX(u.last_login_at) FROM users u WHERE u.shop_id = s.id AND u.role = 'owner') AS last_active,
-        EXISTS (SELECT 1 FROM services v WHERE v.shop_id = s.id AND v.active = 1) AS menu,
+        EXISTS (SELECT 1 FROM services v WHERE v.shop_id = s.id AND v.active = 1 AND v.price_set) AS menu,
         EXISTS (SELECT 1 FROM barbers b WHERE b.shop_id = s.id AND b.removed = 0) AS staff,
         EXISTS (SELECT 1 FROM events e WHERE e.shop_id = s.id AND e.name = 'shop_viewed') AS shared,
         EXISTS (SELECT 1 FROM bookings k WHERE k.shop_id = s.id) AS booked,
@@ -100,7 +101,10 @@ export async function registerPlatform(app, { q, audit, makeLogin, shopSlug, sho
 
   r.add('POST', '/api/admin/clients', ADMIN, async (ctx) => {
     const b = ctx.body, name = str(b.name, 'Business name', { max: 60 });
-    const slug = await shopSlug(b.slug, name), p = profile(b);
+    // A preset fills in the rules and a starting menu. Without one the business starts empty.
+    const preset = b.preset ? str(b.preset, 'Preset', { max: 30 }) : null;
+    if (preset && !await q('SELECT 1 FROM presets WHERE code = ?').get(preset)) throw bad('Pick a business type.');
+    const slug = await shopSlug(b.slug, name), p = profile(preset ? { kind: PRESET_KIND[preset] ?? 'other', ...b } : b);
     const planId = b.planId !== undefined ? int(b.planId, 'Plan', { min: 1 }) : (await q("SELECT id FROM plans WHERE active ORDER BY sort, id LIMIT 1").get())?.id;
     if (!planId || !await q('SELECT 1 FROM plans WHERE id = ? AND active').get(planId)) throw bad('Pick a plan.');
     const cycle = b.cycle !== undefined ? pick(b.cycle, ['month', 'year'], 'billing cycle') : 'month';
@@ -116,10 +120,15 @@ export async function registerPlatform(app, { q, audit, makeLogin, shopSlug, sho
         p.kind, p.owner_name, p.phone, p.email, p.address, p.city, p.pan_vat, p.notes, p.tags, p.salesperson)).lastInsertRowid;
       await q('INSERT INTO subscriptions (shop_id, plan_id, cycle, status, trial_ends, next_invoice_on, started_on) VALUES (?, ?, ?, ?, ?, ?, ?)')
         .run(sid, planId, cycle, trialDays ? 'trial' : 'active', trialEnds, trialEnds ?? today, today);
-      if (b.ownerEmail) await makeLogin(ctx, 'owner', p.owner_name || name, b.ownerEmail, b.ownerPassword, p.phone, sid);
+      if (preset) await applyPreset(q, sid, preset);
+      if (b.ownerEmail) {
+        const owner = await makeLogin(ctx, 'owner', p.owner_name || name, b.ownerEmail, b.ownerPassword, p.phone, sid);
+        // The owner is the first staff member, so the calendar has a column and online booking works on day one.
+        await q('INSERT INTO barbers (shop_id, name, user_id, active) VALUES (?, ?, ?, 1)').run(sid, p.owner_name || name, owner);
+      }
       return sid;
     });
-    await audit(ctx, 'client.created', `#${id} ${slug} plan ${planId} ${cycle} trial ${trialDays}d`);
+    await audit(ctx, 'client.created', `#${id} ${slug} ${preset} plan ${planId} ${cycle} trial ${trialDays}d`);
     // A client with no trial owes its first period now.
     if (!trialDays) await runBilling(db);
     return { id, slug };
@@ -363,6 +372,19 @@ export async function registerPlatform(app, { q, audit, makeLogin, shopSlug, sho
       active: v('active', bool, cur.active ?? true),
     };
   };
+  // ---------- presets: what each kind of business starts with ----------
+  r.add('GET', '/api/admin/presets', ADMIN, async () => ({ presets: await q('SELECT code, name, sort, data FROM presets ORDER BY sort, code').all() }));
+  r.add('PUT', '/api/admin/presets/:code', ADMIN, async (ctx) => {
+    const cur = await q('SELECT code FROM presets WHERE code = ?').get(ctx.params.code);
+    if (!cur) throw new HttpError(404, 'Preset not found.');
+    let data;
+    try { data = checkPreset(typeof ctx.body.data === 'string' ? JSON.parse(ctx.body.data) : ctx.body.data); } catch (e) { throw bad(e.message); }
+    const name = str(ctx.body.name, 'Name', { max: 60 });
+    await q('UPDATE presets SET name = ?, data = ? WHERE code = ?').run(name, JSON.stringify(data), cur.code);
+    await audit(ctx, 'preset.updated', cur.code);
+    return { ok: true };
+  });
+
   r.add('GET', '/api/admin/plans', ADMIN, async () => ({
     features: FEATURES,
     plans: await q(`SELECT p.*, (SELECT COUNT(*) FROM subscriptions x JOIN shops s ON s.id = x.shop_id WHERE x.plan_id = p.id AND s.archived_at IS NULL) AS clients

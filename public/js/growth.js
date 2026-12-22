@@ -1,5 +1,5 @@
 // Growth: money report, deals and promo codes, gift cards. Shared by the owner's app and the admin panel.
-import { $, $$, esc, api, toast, openDialog, closeDialog, confirmBox, formData, busy, money, niceDate, when, plural, hm } from './ui.js';
+import { $, $$, esc, api, toast, openDialog, closeDialog, confirmBox, formData, busy, money, niceDate, when, plural, hm, rupees, toPaisa } from './ui.js';
 import { METHOD_NAME } from './pay.js';
 import { dashboard } from './dash.js';
 
@@ -121,7 +121,7 @@ function promoDialog(x, preset = {}) {
     ${F('name', 'Name customers see', x.name, 'required maxlength="60" placeholder="Quiet hours 20% off"')}
     ${F('code', 'Promo code <span class="hint">leave empty for an automatic deal</span>', x.code, 'maxlength="20" placeholder="e.g. FRESH20" autocapitalize="characters" autocomplete="off"')}
     <div class="two"><label class="field">Discount type<select name="kind"><option value="percent" ${x.kind === 'percent' ? 'selected' : ''}>Percent off</option><option value="amount" ${x.kind === 'amount' ? 'selected' : ''}>Amount off (${esc(cur)})</option></select></label>
-      ${F('value', 'How much', x.value, 'type="number" min="1" required')}</div>
+      ${F('value', 'How much', x.kind === 'amount' ? rupees(x.value) : x.value, 'inputmode="decimal" required')}</div>
     <label class="field">Service<select name="serviceId"><option value="">Every service</option>${services.map((s) => `<option value="${s.id}" ${s.id === x.serviceId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
     <div class="field">Days <span class="hint">none ticked means every day</span><div class="days-pick">${[1, 2, 3, 4, 5, 6, 0].map((d) => `<label><input type="checkbox" name="days" data-multi="1" value="${d}" ${x.days?.includes(d) ? 'checked' : ''}>${DOW[d]}</label>`).join('')}</div></div>
     <div class="two">${F('from', 'From (start time)', x.from != null ? hm(x.from) : '', 'type="time" step="1800"')}${F('to', 'Until', x.to != null ? hm(x.to) : '', 'type="time" step="1800"')}</div>
@@ -135,6 +135,7 @@ function promoDialog(x, preset = {}) {
     e.preventDefault();
     const d = formData(f);
     d.days ??= [];
+    d.value = d.kind === 'amount' ? toPaisa(d.value) : Number(d.value);
     d.serviceId = d.serviceId ? Number(d.serviceId) : null;
     busy(f.querySelector('button.go'), async () => {
       await api(isNew ? 'POST' : 'PATCH', `${ctx.base}/promos${isNew ? '' : '/' + x.id}`, d);
@@ -156,8 +157,8 @@ async function gifts(head) {
     <div class="grid2">
       <form class="card stack" id="fGift"><h2>Sell a gift card</h2>
         <p class="mute small">Take the money at the counter, then make the card here. Write the code on a card or send it by message. Anyone can check the balance on the website.</p>
-        <div class="chips">${[500, 1000, 1500, 2000, 3000].map((a) => `<button type="button" class="chip" data-g="amt" data-k="${a}">${$m(a)}</button>`).join('')}</div>
-        <label class="field">Amount<input name="amount" type="number" min="1" required></label>
+        <div class="chips">${[500, 1000, 1500, 2000, 3000].map((a) => `<button type="button" class="chip" data-g="amt" data-k="${a}">${$m(a * 100)}</button>`).join('')}</div>
+        <label class="field">Amount<input name="amount" inputmode="decimal" required></label>
         <div class="two"><label class="field">Bought by<input name="buyer" maxlength="60"></label><label class="field">For<input name="recipient" maxlength="60"></label></div>
         <label class="field">Message or note<input name="note" maxlength="160" placeholder="Happy birthday!"></label>
         <label class="field">Expires <span class="hint">optional</span><input name="expires" type="date"></label>
@@ -170,7 +171,8 @@ async function gifts(head) {
   f.addEventListener('submit', (e) => {
     e.preventDefault();
     busy(f.querySelector('button.go'), async () => {
-      const { card } = await api('POST', `${ctx.base}/giftcards`, formData(f));
+      const d = formData(f);
+      const { card } = await api('POST', `${ctx.base}/giftcards`, { ...d, amount: toPaisa(d.amount) });
       giftQ = '';
       await render();
       showCard(card, true);
@@ -186,13 +188,13 @@ async function showCard(card, fresh = false) {
   openDialog(`<div class="in"><p class="eyebrow">${fresh ? 'Gift card ready' : 'Gift card'}</p>
     <div class="gift-card"><span class="small">Gift card</span><b class="num">${$m(g.amount)}</b><span class="code">${esc(g.code)}</span>${g.recipient ? `<span>For ${esc(g.recipient)}</span>` : ''}${g.note ? `<span class="small">“${esc(g.note)}”</span>` : ''}${g.expires ? `<span class="small">Valid until ${esc(niceDate(g.expires))}</span>` : ''}</div>
     <p><b class="num">${$m(g.balance)}</b> left${!g.active ? ' · cancelled' : g.expired ? ' · expired' : ''}</p>
-    ${usable ? `<form class="stack" id="fUse"><h3>Take payment from this card</h3><div class="two"><label class="field">Amount<input name="amount" type="number" min="1" max="${g.balance}" required></label><label class="field">Booking ref <span class="hint">optional</span><input name="ref" maxlength="12" autocapitalize="characters"></label></div>
+    ${usable ? `<form class="stack" id="fUse"><h3>Take payment from this card</h3><div class="two"><label class="field">Amount<input name="amount" inputmode="decimal" required></label><label class="field">Booking ref <span class="hint">optional</span><input name="ref" maxlength="12" autocapitalize="characters"></label></div>
       <label class="field">Note<input name="note" maxlength="160"></label><p class="err" role="alert"></p><button class="btn go">Take from card</button></form>` : ''}
     <h3>History</h3><div class="list">${moves.map((m) => `<div class="item"><span class="grow">${m.kind === 'issue' ? 'Sold' : m.kind === 'use' ? 'Spent' : 'Cancelled'}${m.ref ? ` · booking ${esc(m.ref)}` : ''}${m.note ? ` · ${esc(m.note)}` : ''}<br><span class="small mute">${esc(when(m.at))}${m.by ? ` by ${esc(m.by)}` : ''}</span></span><strong class="num">${m.delta > 0 ? '+' : ''}${esc(money(m.delta, cur))}</strong></div>`).join('')}</div>
     <div class="row">${g.active ? '<button class="btn danger sm" id="gVoid">Cancel card</button>' : ''}<span class="grow"></span><button class="btn ghost" data-close>Close</button></div></div>`);
   $('#fUse')?.addEventListener('submit', (e) => {
     e.preventDefault(); const f = e.target;
-    busy(f.querySelector('button.go'), async () => { const r = await api('POST', `${ctx.base}/giftcards/${g.id}/use`, formData(f)); toast(`Done. ${money(r.balance, cur)} left on the card.`); await showCard(g); render().catch(ctx.onError); })
+    busy(f.querySelector('button.go'), async () => { const d = formData(f); const r = await api('POST', `${ctx.base}/giftcards/${g.id}/use`, { ...d, amount: toPaisa(d.amount) }); toast(`Done. ${money(r.balance, cur)} left on the card.`); await showCard(g); render().catch(ctx.onError); })
       .catch((x) => { f.querySelector('.err').textContent = x.message; });
   });
   $('#gVoid')?.addEventListener('click', async () => {

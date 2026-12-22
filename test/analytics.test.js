@@ -112,8 +112,8 @@ test('CSV export: payments and bookings, safe to open in a spreadsheet', async (
   const lines = r.text.replace(/^\ufeff/, '').trim().split('\r\n');
   assert.equal(lines.length, 5, 'header + 3 payments + 1 refund');
   assert.match(lines[0], /^Date,Time,Type,Amount/);
-  assert.ok(lines.some((l) => l.startsWith('2026-05-01,00:05,payment,70,cash')));
-  assert.ok(lines.some((l) => l.includes('refund,-100,cash') && l.includes('"Uneven, ""sorry"""')));
+  assert.ok(lines.some((l) => l.startsWith('2026-05-01,00:05,payment,0.7,cash')));
+  assert.ok(lines.some((l) => l.includes('refund,-1,cash') && l.includes('"Uneven, ""sorry"""')));
   assert.ok(lines.some((l) => l.includes(`"'=HYPERLINK(""http://evil.example"")"`)), 'formulas are defused');
   assert.ok(!/@a\.local|9800000000/.test(r.text), 'no emails or phone numbers');
   const bk = await owner.call('GET', `/api/owner/analytics/export?range=custom&from=2026-05-01&to=2026-05-07&type=bookings`);

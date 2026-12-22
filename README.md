@@ -97,6 +97,18 @@ The top of the admin menu runs the platform itself. All platform money is stored
 
 Shops that existed before this release are on Pro with every feature and are **not invoiced until you set a "Next invoice on" date** in their subscription.
 
+## The business app (owner, managers, receptionists, staff)
+
+Shop money is stored in paisa (NPR x 100) everywhere since migration 003; the screens show and accept rupees.
+
+- **Business types (presets)**: picking one when adding a client sets the booking step, the gap after each appointment, cancel notice, reminder time, the word for their people (customer, client, patient, member, student), the team mode and a starting menu with suggested prices, which the owner confirms one by one ("Check price"). The admin edits presets under Plans → Business types (JSON, checked before saving); edits affect new clients only.
+- **Team modes**: solo (one person; switching to it is refused while others are taking bookings), reception, team. Switching never deletes anything.
+- **Roles**: owner, manager, receptionist (desk logins made by the owner), staff. What managers and receptionists may do (bookings, customers, checkout, menu, team, settings, money reports, deals) is ticked by the owner and checked by the server on every request; switching a login off signs it out everywhere.
+- **Calendar**: tap a free time to book a walk-in or caller (optionally weekly for up to 12 more weeks: all are booked or none), or to block it. Arrived / Start, Move (the new time is held before the old one is let go), Checkout, Done, No-show. Each staff member can have their own days and hours. Double booking is still refused by the database itself, including the gap after each appointment.
+- **Rules**: gap after appointments, minimum notice for online bookings, bookings per person per day, counter-only services, price ranges ("from"), and which staff do which service.
+- **Checkout**: the booking plus extra services and products, a discount, a tip, and one or more payment methods that must add up to what is due (gift cards included). Product stock goes down with each sale and can never go below zero. A counter sale needs no booking. Sales count in revenue on the dashboard.
+- **Customers**: one record per business (walk-ins get one too, without a login), with phone, birthday, gender, tags and private notes, visits and money spent, and groups: new, regulars, VIP (top tenth by spend), not seen in 60 days, birthday this week.
+
 ## Install on phones (iOS and Android)
 
 The site is an installable web app (PWA), so no app store is needed. Visitors tap **Get the app** on the website, the login page or the app header.
@@ -160,6 +172,7 @@ src/app.js             HTTP server, sessions, CSRF, origin checks, per-shop requ
 src/routes.js          all API endpoints and business rules
 src/platform.js        platform admin API: clients, plans, invoices, payments, finance
 src/billing.js         plan prices, invoice maths, billing run, MRR, canUse
+src/presets.js         business presets: checking and applying them
 src/pdf.js             invoice PDFs (no dependencies)
 src/db.js              PostgreSQL pool, migrations runner, row-level-security scope, seed shop
 migrations/            SQL schema changes, applied once each in order

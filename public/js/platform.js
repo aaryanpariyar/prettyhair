@@ -26,6 +26,8 @@ export function platformViews({ VIEWS, paint, handle, go, pickShop, reloadShops 
   const csv = {}; // name -> () => [file, head, rows], for whatever is on screen
   const f = { q: '', status: 'open', plan: '', city: '', kind: '', overdue: false, idle: false, min: '' };
   const loadPlans = async () => (plans = await api('GET', '/api/admin/plans'));
+  let presets = null;
+  const loadPresets = async () => (presets = (await api('GET', '/api/admin/presets')).presets);
 
   // ---------- clients ----------
   VIEWS.clients = async () => {
@@ -78,13 +80,15 @@ export function platformViews({ VIEWS, paint, handle, go, pickShop, reloadShops 
     widths();
   }
 
-  function clientDialog(c) {
+  async function clientDialog(c) {
     const isNew = !c;
+    if (isNew) await loadPresets();
     c ??= { name: '', slug: '', kind: 'barbershop', ownerName: '', phone: '', email: '', address: '', city: '', panVat: '', notes: '', tags: [], salesperson: '' };
     const field = (label, name, v, attrs = '') => `<label class="field">${label}<input name="${name}" value="${esc(v)}" ${attrs}></label>`;
     openDialog(`<form class="stack" id="fClient"><h2>${isNew ? 'Add client' : `Edit ${esc(c.name)}`}</h2>
       <div class="two">${field('Business name', 'name', c.name, 'required maxlength="60"')}
-        <label class="field">Business type<select name="kind">${Object.entries(KINDS).map(([k, l]) => `<option value="${k}" ${k === c.kind ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+        ${isNew ? `<label class="field">Business type <span class="hint">sets their rules and a starting menu</span><select name="preset">${presets.map((p) => `<option value="${esc(p.code)}">${esc(p.name)}</option>`).join('')}</select></label>`
+    : `<label class="field">Business type<select name="kind">${Object.entries(KINDS).map(([k, l]) => `<option value="${k}" ${k === c.kind ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`}</div>
       ${field('Web address <span class="hint">bookflow.app/this; leave empty to make one from the name</span>', 'slug', c.slug, 'maxlength="40" pattern="[a-z0-9-]*"')}
       <div class="two">${field('Owner name', 'ownerName', c.ownerName, 'maxlength="60"')}${field('Phone', 'phone', c.phone, 'type="tel" maxlength="20"')}</div>
       <div class="two">${field('Email', 'email', c.email, 'type="email" maxlength="254"')}${field('PAN/VAT number', 'panVat', c.panVat, 'maxlength="20"')}</div>
@@ -358,6 +362,10 @@ export function platformViews({ VIEWS, paint, handle, go, pickShop, reloadShops 
       <h2 class="section">Add-ons</h2>
       ${table(['Add-on', 'Price', 'Billed', ''], plans.addons.map((a) => `<tr><td>${esc(a.name)}</td><td class="num">${esc(npr(a.price_paisa))}</td><td>${a.monthly ? 'Every month, per branch' : 'Once'}</td>
         <td><button class="btn ghost sm" data-p="addon" data-id="${a.id}">Edit</button></td></tr>`), '')}
+      <h2 class="section">Business types</h2>
+      <p class="mute small">What a new client starts with: booking rules, the word for their customers, team mode and a menu with suggested prices (in paisa). Editing one changes new clients only.</p>
+      ${table(['Type', 'Team', 'Step / gap', 'Menu', ''], (await loadPresets()).map((x) => `<tr><td><strong>${esc(x.name)}</strong><br><span class="small mute">${esc(x.code)}</span></td><td>${esc(x.data.teamMode)}</td>
+        <td>${x.data.rules.step} / ${x.data.rules.buffer} min</td><td>${plural(x.data.categories.reduce((n, k) => n + k.services.length, 0), 'service')}</td><td><button class="btn ghost sm" data-p="preset" data-k="${esc(x.code)}">Edit</button></td></tr>`), '')}
       <h2 class="section">Invoices and VAT</h2>
       <form class="card stack narrow" id="fPlatform">
         <label class="check"><input type="checkbox" name="vatOn" ${p.vat_on ? 'checked' : ''}> Add VAT to new invoices (switch on once you are VAT registered)</label>
@@ -376,6 +384,21 @@ export function platformViews({ VIEWS, paint, handle, go, pickShop, reloadShops 
       }).catch(errOf(fm));
     });
   };
+
+  function presetDialog(x) {
+    openDialog(`<form class="stack" id="fPreset"><h2>${esc(x.name)}</h2>
+      <label class="field">Name<input name="name" required maxlength="60" value="${esc(x.name)}"></label>
+      <label class="field">Settings and menu <span class="hint">JSON; prices in paisa (Rs 500 is 50000)</span><textarea name="data" rows="18" class="mono" spellcheck="false">${esc(JSON.stringify(x.data, null, 2))}</textarea></label>
+      <p class="err" role="alert"></p><div class="row"><button class="btn go">Save</button><button type="button" class="btn ghost" data-close>Cancel</button></div></form>`);
+    const fm = $('#fPreset');
+    fm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const d = formData(fm);
+      let data;
+      try { data = JSON.parse(d.data); } catch (x) { return errOf(fm)(new Error(`That is not valid JSON: ${x.message}`)); }
+      busy(fm.querySelector('button.go'), async () => { await api('PUT', `/api/admin/presets/${x.code}`, { name: d.name, data }); closeDialog(); toast('Saved.'); await VIEWS.plans(); }).catch(errOf(fm));
+    });
+  }
 
   function planDialog(x) {
     const isNew = !x;
@@ -433,7 +456,8 @@ export function platformViews({ VIEWS, paint, handle, go, pickShop, reloadShops 
     try {
       switch (t.dataset.p) {
         case 'csv': { const [file, head, rs] = csv[t.dataset.k](); downloadCsv(file, head, rs); break; }
-        case 'newClient': clientDialog(null); break;
+        case 'newClient': await clientDialog(null); break;
+        case 'preset': presetDialog(presets.find((x) => x.code === t.dataset.k)); break;
         case 'open': clientId = id; sessionStorage.setItem('client', id); go('client'); break;
         case 'edit': clientDialog(detail.client); break;
         case 'sub': subDialog(); break;

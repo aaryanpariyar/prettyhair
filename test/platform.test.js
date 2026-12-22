@@ -107,13 +107,16 @@ test('the PDF writer produces a well-formed file', () => {
 test('a new client: trial, profile, owner login and onboarding checklist', async () => {
   const a = await admin();
   const starter = (await row("SELECT id FROM plans WHERE code = 'starter'")).id;
-  const r = await a.call('POST', '/api/admin/clients', { name: 'Lake Salon', kind: 'salon', city: 'Pokhara', ownerName: 'Sita', tags: 'pilot, founding customer',
+  const r = await a.call('POST', '/api/admin/clients', { name: 'Lake Salon', preset: 'salon', city: 'Pokhara', ownerName: 'Sita', tags: 'pilot, founding customer',
     planId: starter, ownerEmail: 'sita@lake.local', ownerPassword: 'lake-salon-2026' });
   assert.equal(r.status, 200, JSON.stringify(r.data));
   const id = r.data.id;
   const c = (await a.call('GET', '/api/admin/clients')).data.clients.find((x) => x.id === id);
   assert.deepEqual([c.status, c.plan, c.kind, c.city, c.tags, c.trialEnds, c.perMonth], ['trial', 'Starter', 'salon', 'Pokhara', ['pilot', 'founding customer'], addDays(platformToday(), 14), 0]);
-  assert.deepEqual(c.checklist, { menu: false, staff: false, hours: false, shared: false, booked: false });
+  // The salon preset brings a menu with guessed prices (not counted until confirmed); the owner is the first staff member.
+  assert.deepEqual(c.checklist, { menu: false, staff: true, hours: false, shared: false, booked: false });
+  assert.ok((await row('SELECT COUNT(*) AS n FROM services WHERE shop_id = ? AND NOT price_set', id)).n > 3);
+  assert.deepEqual(await row('SELECT preset, word, team_mode, step_min FROM shops WHERE id = ?', id), { preset: 'salon', word: 'client', team_mode: 'team', step_min: 15 });
   assert.equal((await a.call('GET', `/api/admin/clients/${id}`)).data.invoices.length, 0, 'nothing is invoiced during the trial');
   assert.equal((await a.call('POST', '/api/admin/clients', { name: 'Dup', slug: 'lake-salon' })).status, 409);
   assert.equal((await a.call('POST', '/api/admin/clients', { name: 'Bad', kind: 'casino' })).status, 400);

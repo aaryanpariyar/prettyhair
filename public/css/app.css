@@ -338,3 +338,13 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 14.5px; }
 .narrow { max-width: 640px; }
 .days-pick label { white-space: nowrap; }
 .tbl td.num { white-space: nowrap; }
+
+/* business app */
+.chip[aria-pressed=true] { background: var(--red); border-color: var(--red); color: #fff; }
+.svc-opt:disabled { opacity: .4; cursor: not-allowed; }
+.field textarea.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+.wrap-row { flex-wrap: wrap; }
+.tbl.perms td.center { text-align: center; }
+.tbl.perms input { width: 20px; height: 20px; }
+details.card > summary { cursor: pointer; font-weight: 700; }
+details.card[open] > summary { margin-bottom: 12px; }

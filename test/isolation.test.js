@@ -43,6 +43,14 @@ before(async () => {
     VALUES (?, 'BF-TEST-B', 'oneoff', '2030-01-01', '2030-01-08', 60000, 60000)`, B);
   await q("INSERT INTO invoice_lines (invoice_id, shop_id, description, qty, unit_paisa, amount_paisa) VALUES (?, ?, 'SMS', 1, 60000, 60000)").run(inv, B);
   await q("INSERT INTO platform_payments (shop_id, invoice_id, amount_paisa, method, paid_on) VALUES (?, ?, 60000, 'cash', '2030-01-02')").run(B, inv);
+  const cat = await id("INSERT INTO service_categories (shop_id, name) VALUES (?, 'Hair')", B);
+  await q('UPDATE services SET category_id = ? WHERE id = ?').run(cat, svc);
+  await q('INSERT INTO service_staff (service_id, barber_id, shop_id) VALUES (?, ?, ?)').run(svc, barber, B);
+  const prod = await id("INSERT INTO products (shop_id, name, price, stock) VALUES (?, 'Wax', 50000, 4)", B);
+  await q("INSERT INTO customers (shop_id, user_id, name) VALUES (?, ?, 'C')").run(B, cust);
+  const sale = await id('INSERT INTO sales (shop_id, booking_id, customer_id, subtotal, total) VALUES (?, ?, ?, 50000, 50000)', B, bk, cust);
+  await q("INSERT INTO sale_items (sale_id, shop_id, kind, product_id, name, qty, unit, amount) VALUES (?, ?, 'product', ?, 'Wax', 1, 50000, 50000)").run(sale, B, prod);
+  await q("INSERT INTO stock_moves (shop_id, product_id, delta, reason, sale_id) VALUES (?, ?, -1, 'sale', ?)").run(B, prod, sale);
 });
 after(async () => { await stop(app); await dropDbs(); });
 

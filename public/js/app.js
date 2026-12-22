@@ -1,13 +1,13 @@
 import {
   $, $$, esc, api, setCsrf, setShop, toast, fail, openDialog, closeDialog, confirmBox, formData, busy, boot, tilt, magnetic,
-  burst, comb, reduced, hm, money, niceDate, addDays, plural, when, initials,
-} from './ui.js';
+  burst, comb, reduced, hm, money, niceDate, addDays, plural, when, initials, rupees, toPaisa } from './ui.js';
 import { shopForm, readShopForm } from './shopform.js';
 import { setupInstall } from './install.js';
 import { pushState, enablePush, disablePush, syncPush, forgetDevice } from './push.js';
 import { growthView } from './growth.js';
 import { payTag, payButtons, payDialog } from './pay.js';
 import { track, via } from './track.js';
+import { slotDialog, moveDialog, checkoutDialog, customerForm, bindCustomerForm, newCustomerDialog, businessPanel, SEGMENT_NAME, seriesNote, stageTag, word } from './biz.js';
 
 const SVG = {
   book: '<path d="M8 16 17 3M16 16 7 3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="18" r="3"/>',
@@ -25,6 +25,10 @@ const TABS = {
   barber: [['desk', 'My day'], ['profile', 'Profile']],
   owner: [['desk', 'Desk'], ['customers', 'Customers'], ['requests', 'Rewards'], ['growth', 'Growth'], ['shop', 'Shop'], ['profile', 'Profile']],
 };
+// Managers and receptionists see the owner's tabs that their role allows.
+const NEEDS = { desk: ['bookings'], customers: ['customers'], requests: ['checkout'], growth: ['marketing'], shop: ['menu', 'team', 'settings'], profile: [] };
+const tabList = () => (me.can && me.role !== 'owner' ? TABS.owner.filter(([id]) => !NEEDS[id].length || NEEDS[id].some((k) => me.can[k])) : TABS[me.role]);
+const isDesk = () => ['owner', 'manager', 'receptionist'].includes(me.role);
 const STATUS = { booked: 'Booked', completed: 'Completed', noshow: 'No-show', cancelled: 'Cancelled' };
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -72,7 +76,7 @@ function tabs() {
   const nav = $('#tabs'), ind = nav.querySelector('.ind');
   nav.innerHTML = '';
   nav.append(ind);
-  for (const [id, label] of TABS[me.role]) {
+  for (const [id, label] of tabList()) {
     nav.insertAdjacentHTML('beforeend', `<button data-tab="${id}"><svg viewBox="0 0 24 24" aria-hidden="true">${SVG[id]}</svg><span>${label}</span><span class="badge" data-badge="${id}" hidden></span></button>`);
   }
   nav.addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) location.hash = b.dataset.tab; });
@@ -89,7 +93,7 @@ const badge = (id, n) => { const b = $(`[data-badge="${id}"]`); if (b) { b.hidde
 
 const VIEWS = {};
 function route() {
-  const allowed = TABS[me.role].map((t) => t[0]);
+  const allowed = tabList().map((t) => t[0]);
   let [v, qs] = location.hash.slice(1).split('?');
   if (v === 'book' && qs) {
     const p = new URLSearchParams(qs), n = (k) => Number(p.get(k)) || undefined;
@@ -127,7 +131,7 @@ VIEWS.book = async () => {
         <div class="step"><div class="step-h"><span class="step-n">1</span><h2>Barber</h2></div>
           <div class="chairs">${barbers.map((b) => `<button class="chair" data-act="barber" data-id="${b.id}" aria-pressed="${b.id === pick.barber}"><span class="av">${esc(initials(b.name))}</span><b>${esc(b.name)}</b></button>`).join('')}</div></div>
         <div class="step"><div class="step-h"><span class="step-n">2</span><h2>Service</h2></div>
-          <div class="svcs">${services.map((s) => `<button class="svc-opt" data-act="svc" data-id="${s.id}" aria-pressed="${s.id === pick.svc}"><span class="radio"></span><span class="nm">${esc(s.name)}<span>${s.mins} min · earns ${s.points} points</span></span><span class="pr">${esc(money(s.price, cur()))}</span></button>`).join('')}</div></div>
+          <div class="svcs">${services.map((s) => `<button class="svc-opt" data-act="svc" data-id="${s.id}" aria-pressed="${s.id === pick.svc}"><span class="radio"></span><span class="nm">${esc(s.name)}<span>${s.mins} min · earns ${s.points} points</span></span><span class="pr">${s.priceMax ? 'from ' : ''}${esc(money(s.price, cur()))}</span></button>`).join('')}</div></div>
       </div>
       <div>
         <div class="step"><div class="step-h"><span class="step-n">3</span><h2>Day</h2></div><div class="days" id="days"><div class="skeleton"></div></div></div>
@@ -145,6 +149,7 @@ VIEWS.book = async () => {
   $('#note').addEventListener('input', (e) => { pick.note = e.target.value; });
   $('#promo').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('[data-act=applyCode]').click(); } });
   if (me?.role === 'customer') track('shop_viewed');
+  canDoMark();
   await loadDays();
 };
 
@@ -176,6 +181,12 @@ async function refreshQuote() {
 }
 
 const svcOf = (id) => pub.services.find((s) => s.id === id);
+// Services only some staff do are greyed out for the others.
+const doable = (s, barberId) => !s.staffIds?.length || s.staffIds.includes(barberId);
+function canDoMark() {
+  for (const el of $$('.svc-opt')) el.disabled = !doable(svcOf(Number(el.dataset.id)), pick.barber);
+  if (!doable(svcOf(pick.svc), pick.barber)) { pick.svc = pub.services.find((s) => doable(s, pick.barber))?.id ?? pick.svc; $$('.svc-opt').forEach((b) => b.setAttribute('aria-pressed', Number(b.dataset.id) === pick.svc)); }
+}
 const barberOf = (id) => pub.barbers.find((b) => b.id === id);
 
 async function loadDays() {
@@ -390,8 +401,9 @@ function forcePassword() {
 let deskDate = null, desk = null;
 VIEWS.desk = async () => {
   deskDate ??= shopNow().date;
-  const [d, ov] = await Promise.all([api('GET', `/api/staff/day?date=${deskDate}`), me.role === 'owner' ? api('GET', '/api/owner/overview') : null]);
-  desk = d;
+  const [d, ov, cat] = await Promise.all([api('GET', `/api/staff/day?date=${deskDate}`), me.role === 'owner' ? api('GET', '/api/owner/overview') : null,
+    isDesk() ? api('GET', '/api/owner/catalog') : null]);
+  desk = d; deskCat = cat || { services: pub.services, products: [], barbers: d.barbers };
   if (ov) badge('requests', ov.requests);
   const s = pub.shop, step = s.step, rowOf = (m) => (m - s.open) / step + 1, rows = (s.close - s.open) / step;
   const live = d.bookings.filter((b) => b.status === 'booked' || b.status === 'completed');
@@ -400,11 +412,11 @@ VIEWS.desk = async () => {
   const appt = (b) => {
     const awaiting = b.status === 'booked' && isPast(b), canClose = b.status === 'booked' && b.date <= now.date;
     return `<div class="appt ${b.status}${awaiting ? ' awaiting' : ''}" data-r="${rowOf(b.start)}" data-span="${Math.ceil(b.mins / step)}">
-      <div class="row"><span class="t">${esc(b.time)}–${esc(b.end)}</span><span class="grow"></span>${statusTag(b)}${payTag(b, cur())}</div>
+      <div class="row"><span class="t">${esc(b.time)}–${esc(b.end)}</span><span class="grow"></span>${stageTag(b)}${seriesNote(b)}${statusTag(b)}${payTag(b, cur())}</div>
       <div><strong>${esc(b.customer.name)}</strong> · <a href="tel:${esc(b.customer.phone.replace(/\s/g, ''))}">${esc(b.customer.phone)}</a></div>
       <div class="small mute">${esc(b.service)} · ${esc(money(b.price, cur()))}${b.discount ? ` <span class="tag">${esc(b.promo)} −${esc(money(b.discount, cur()))}</span>` : ''} · ref ${esc(b.ref)}</div>
       ${b.note ? `<div class="small">“${esc(b.note)}”</div>` : ''}
-      <div class="acts">${b.status === 'booked' ? `${canClose ? `<button class="btn teal sm" data-act="done" data-id="${b.id}">Done +${b.points}</button><button class="btn ghost sm" data-act="noshow" data-id="${b.id}">No-show</button>` : ''}<button class="btn danger sm" data-act="dcancel" data-id="${b.id}">Cancel</button>` : ''}${payButtons(b, me.role)}</div></div>`;
+      <div class="acts">${b.status === 'booked' ? `${b.date === now.date && !b.startedAt ? `<button class="btn ghost sm" data-act="stage" data-k="${b.arrivedAt ? 'started' : 'arrived'}" data-id="${b.id}">${b.arrivedAt ? 'Start' : 'Arrived'}</button>` : ''}${canClose ? `<button class="btn go sm" data-act="checkout" data-id="${b.id}">Checkout</button><button class="btn teal sm" data-act="done" data-id="${b.id}">Done +${b.points}</button><button class="btn ghost sm" data-act="noshow" data-id="${b.id}">No-show</button>` : ''}<button class="btn ghost sm" data-act="move" data-id="${b.id}">Move</button><button class="btn danger sm" data-act="dcancel" data-id="${b.id}">Cancel</button>` : ''}${payButtons(b, me.role)}</div></div>`;
   };
   const lane = (br) => {
     let h = '';
@@ -416,7 +428,7 @@ VIEWS.desk = async () => {
       const r = rowOf(c.m);
       if (c.s === 'blocked') h += `<button class="cell blocked" data-r="${r}" data-span="1" data-act="unblock" data-id="${c.block}" title="Tap to free this time">Blocked · tap to free</button>`;
       else if (c.s === 'past') h += `<span class="cell past" data-r="${r}" data-span="1"></span>`;
-      else h += `<button class="cell" data-r="${r}" data-span="1" data-act="block" data-b="${br.id}" data-m="${c.m}" title="Block for a walk-in or a break">+ Block</button>`;
+      else h += `<button class="cell" data-r="${r}" data-span="1" data-act="slot" data-b="${br.id}" data-m="${c.m}" title="Book a walk-in or caller, or block for a break">+ Book</button>`;
     }
     for (const b of live.filter((x) => x.barberId === br.id)) {
       if (b.start < s.open || b.start + b.mins > s.close) continue;
@@ -427,18 +439,18 @@ VIEWS.desk = async () => {
   const outside = live.filter((b) => b.start < s.open || b.start + b.mins > s.close);
   const t = now.date;
   paint(`
-    <div class="h-row"><div><p class="eyebrow">${me.role === 'owner' ? 'Shop desk' : 'Your chair'}</p><h1>${esc(dayLabel(deskDate))}${deskDate === t || deskDate === addDays(t, 1) || deskDate === addDays(t, -1) ? `, ${esc(niceDate(deskDate))}` : ''}</h1></div>
+    <div class="h-row"><div><p class="eyebrow">${isDesk() ? 'Front desk' : 'Your chair'}</p><h1>${esc(dayLabel(deskDate))}${deskDate === t || deskDate === addDays(t, 1) || deskDate === addDays(t, -1) ? `, ${esc(niceDate(deskDate))}` : ''}</h1></div>
       <div class="deskbar"><button class="iconbtn" data-act="dprev" aria-label="Previous day">‹</button><button class="btn ghost sm" data-act="dtoday">Today</button><button class="iconbtn" data-act="dnext" aria-label="Next day">›</button><input type="date" class="input date-in" id="dpick" value="${deskDate}" aria-label="Pick a day"></div></div>
     ${ov ? `<div class="figs">
       <div class="fig"><b>${ov.today}</b><span>still to come today</span></div><div class="fig"><b>${ov.upcoming}</b><span>upcoming in total</span></div>
       <div class="fig ${ov.awaiting ? 'hot' : ''}"><b>${ov.awaiting}</b><span>awaiting check-off</span></div><div class="fig"><b>${ov.customers}</b><span>customers</span></div>
       <div class="fig"><b class="num">${esc(money(ov.revenue, cur()))}</b><span>taken this month, after refunds</span></div><div class="fig"><b class="num">${esc(money(ov.expected, cur()))}</b><span>expected from upcoming bookings</span></div><div class="fig ${ov.requests ? 'hot' : ''}"><b>${ov.requests}</b><span>reward requests</span></div></div>` : ''}
     <div id="pushNudge"></div>
-    <p class="mute small">${plural(live.filter((b) => b.status === 'booked').length, 'booking')} open. Tap a free time to block it for a walk-in or a break. New online bookings show up here by themselves.</p>
+    <div class="row"><p class="mute small grow">${plural(live.filter((b) => b.status === 'booked').length, 'booking')} open. Tap a free time to book a walk-in or caller, or to block it. New online bookings show up here by themselves.</p>${isDesk() ? '<button class="btn ghost sm" data-act="sale">Counter sale</button>' : ''}</div>
     ${d.waiting ? `<p class="tag warn">${plural(d.waiting, 'customer')} on the waitlist for this day. Freeing a time pings them straight away.</p>` : ''}
     ${d.closed ? '<p class="tag warn">The shop is closed on this day.</p>' : ''}
     ${outside.length ? `<div class="section"><h2>Outside current hours</h2><div class="lane">${outside.map((b) => appt(b).replace(/data-r="[^"]*"/, '')).join('')}</div></div>` : ''}
-    <div class="board section">${d.barbers.map((br) => `<div class="col"><div class="col-h"><span class="av">${esc(initials(br.name))}</span><h3>${esc(br.name)}</h3></div><div class="lane">${lane(br)}</div></div>`).join('') || empty('No active barbers. Add one under Shop.')}</div>
+    <div class="board section">${d.barbers.map((br) => `<div class="col"><div class="col-h"><span class="av">${esc(initials(br.name))}</span><h3>${esc(br.name)}</h3>${br.off ? '<span class="tag">Off today</span>' : ''}</div><div class="lane">${lane(br)}</div></div>`).join('') || empty('No active barbers. Add one under Shop.')}</div>
     ${off.length ? `<div class="section"><h2>Cancelled and no-shows</h2><div class="list cancelled-list">${off.map((b) => `<div class="item"><span class="grow"><strong>${esc(b.time)}</strong> ${esc(b.customer.name)} · ${esc(b.service)} with ${esc(b.barber)}</span>${statusTag(b)}${payTag(b, cur())}${payButtons(b, me.role)}</div>`).join('')}</div></div>` : ''}`);
   for (const el of $$('[data-r]', V())) { const r = Number(el.dataset.r); if (r > 0) el.style.gridRow = `${r} / span ${el.dataset.span}`; }
   pushState().then((st) => {
@@ -452,31 +464,36 @@ VIEWS.desk = async () => {
 };
 
 // ======================= owner: customers =======================
-let custQ = '';
+let custQ = '', custSeg = '';
 VIEWS.customers = async () => {
-  paint(`<div class="h-row"><h1>Customers</h1></div>
+  paint(`<div class="h-row"><h1>${esc(word(pub.shop, 2))}</h1><button class="btn go sm" data-act="newcust">Add</button></div>
     <div class="filters"><input class="input" id="cq" type="search" placeholder="Search by name, phone or email" value="${esc(custQ)}" autocomplete="off"></div>
+    <div class="chips" id="segs"></div>
     <div class="list" id="clist"></div>`);
   let t;
   $('#cq').addEventListener('input', (e) => { custQ = e.target.value; clearTimeout(t); t = setTimeout(listCustomers, 220); });
   await listCustomers();
 };
 async function listCustomers() {
-  const { customers } = await api('GET', '/api/owner/customers?q=' + encodeURIComponent(custQ));
+  const { customers, counts, total } = await api('GET', `/api/owner/customers?q=${encodeURIComponent(custQ)}&seg=${custSeg}`);
   const box = $('#clist');
   if (!box) return;
-  box.innerHTML = customers.length ? customers.map((c) => `<div class="item"><span class="grow"><strong>${esc(c.name)}</strong><br><span class="mute small">${esc(c.phone)} · ${esc(c.email)}</span></span>
-    <span class="tag">${plural(c.visits, 'visit')}</span><span class="tag teal num">${c.balance} pts</span><button class="btn ghost sm" data-act="cust" data-id="${c.id}">Open</button></div>`).join('')
-    : empty(custQ ? 'No customer matches that.' : 'No customers yet. They appear when they create an account.');
+  $('#segs').innerHTML = [['', `All · ${total}`], ...Object.entries(SEGMENT_NAME).map(([k, l]) => [k, `${l} · ${counts[k]}`])]
+    .map(([k, l]) => `<button class="chip" data-act="seg" data-k="${k}" aria-pressed="${custSeg === k}">${esc(l)}</button>`).join('');
+  box.innerHTML = customers.length ? customers.map((c) => `<div class="item"><span class="grow"><strong>${esc(c.name)}</strong> ${c.segments.includes('vip') ? '<span class="tag ok">VIP</span>' : ''}${c.segments.includes('birthday') ? '<span class="tag teal">Birthday</span>' : ''}<br><span class="mute small">${esc(c.phone)}${c.walkIn ? ' · walk-in' : ` · ${esc(c.email)}`}${c.lastVisit ? ` · last ${esc(niceDate(c.lastVisit))}` : ''}</span></span>
+    <span class="tag">${plural(c.visits, 'visit')}</span><span class="tag num">${esc(money(c.spent, cur()))}</span><span class="tag teal num">${c.balance} pts</span><button class="btn ghost sm" data-act="cust" data-id="${c.id}">Open</button></div>`).join('')
+    : empty(custQ || custSeg ? 'Nobody matches that.' : 'Nobody yet. They appear when they book, sign up or walk in.');
 }
 async function openCustomer(id) {
   const { customer: c, bookings, ledger } = await api('GET', `/api/owner/customers/${id}`);
-  openDialog(`<div class="in"><h2>${esc(c.name)}</h2><p class="mute"><a href="tel:${esc(c.phone.replace(/\s/g, ''))}">${esc(c.phone)}</a> · ${esc(c.email)} · joined ${esc(niceDate(c.created_at.slice(0, 10)))}</p>
-    <p><b class="num">${c.balance}</b> points</p>
+  openDialog(`<div class="in"><h2>${esc(c.name)}</h2><p class="mute"><a href="tel:${esc(c.phone.replace(/\s/g, ''))}">${esc(c.phone)}</a>${c.walkIn ? '' : ` · ${esc(c.email)}`} · since ${esc(niceDate(String(c.created_at).slice(0, 10)))}</p>
+    <p><b class="num">${c.balance}</b> points · ${plural(c.visits, 'visit')} · ${esc(money(c.spent, cur()))} spent${c.segments?.length ? ' · ' + c.segments.map((k) => esc(SEGMENT_NAME[k])).join(', ') : ''}</p>
+    <details class="card"><summary>Details and notes</summary>${customerForm(c)}</details>
     <form class="stack" id="fAdj"><div class="two"><label class="field">Add or remove points<input name="delta" type="number" required value="0" step="1"></label><label class="field">Reason<input name="reason" maxlength="80" value="Walk-in visit"></label></div><button class="btn go">Update points</button></form>
     <h3>Bookings</h3><div class="list">${bookings.slice(0, 12).map((b) => `<div class="item"><span class="grow">${esc(niceDate(b.date))}, ${esc(b.time)} · ${esc(b.service)} with ${esc(b.barber)}</span>${statusTag(b)}</div>`).join('') || '<p class="mute">None yet.</p>'}</div>
     <h3>Points</h3><div class="list">${ledger.slice(0, 12).map((x) => `<div class="item"><span class="grow">${esc(x.label)} <span class="dim small">${esc(when(x.at))}</span></span><strong>${x.delta > 0 ? '+' : ''}${x.delta}</strong></div>`).join('') || '<p class="mute">None yet.</p>'}</div>
     <button class="btn ghost" data-close>Close</button></div>`);
+  bindCustomerForm(id, () => { openCustomer(id); listCustomers(); });
   $('#fAdj').addEventListener('submit', (e) => {
     e.preventDefault(); const f = e.target;
     busy(f.querySelector('button'), async () => { const r = await api('POST', `/api/owner/customers/${id}/points`, formData(f)); toast(`Balance is now ${r.balance}.`); await openCustomer(id); listCustomers(); }).catch(fail);
@@ -499,7 +516,7 @@ VIEWS.requests = async () => {
 VIEWS.growth = () => growthView({ base: '/api/owner', paint, onError: fail, root: V(), currency: cur() });
 
 // ======================= owner: shop =======================
-let catalog = null;
+let catalog = null, deskCat = null;
 VIEWS.shop = async () => {
   catalog = await api('GET', '/api/owner/catalog');
   const s = catalog.shop, c = cur();
@@ -510,12 +527,13 @@ VIEWS.shop = async () => {
         <div class="h-row"><h2>Barbers</h2><button class="btn go sm" data-act="edit" data-k="barbers">Add barber</button></div>
         <div class="list">${catalog.barbers.map((b) => item('barbers', b, esc(b.bio || 'No bio'), b.login ? ` <span class="tag teal">Login: ${esc(b.login)}</span>` : ' <span class="tag">No login</span>')).join('') || empty('No barbers yet.')}</div>
         <div class="h-row section"><h2>Menu</h2><button class="btn go sm" data-act="edit" data-k="services">Add service</button></div>
-        <div class="list">${catalog.services.map((x) => item('services', x, `${esc(money(x.price, c))} · ${x.mins} min · ${x.points} points`)).join('') || empty('No services yet.')}</div>
+        <div class="list">${catalog.services.map((x) => item('services', x, `${x.price_max ? 'from ' : ''}${esc(money(x.price, c))} · ${x.mins} min · ${x.points} points${x.online ? '' : ' · at the counter only'}${catalog.categories.find((k) => k.id === x.category_id) ? ` · ${esc(catalog.categories.find((k) => k.id === x.category_id).name)}` : ''}`, x.price_set ? '' : ' <span class="tag warn">Check price</span>')).join('') || empty('No services yet.')}</div>
         <div class="h-row section"><h2>Rewards</h2><button class="btn go sm" data-act="edit" data-k="rewards">Add reward</button></div>
         <div class="list">${catalog.rewards.map((x) => item('rewards', x, `${x.cost} points`)).join('') || empty('No rewards yet.')}</div>
       </div>
-      <form class="card stack" id="fShop">${shopForm(s)}<button class="btn go">Save shop settings</button></form>
+      <div class="stack"><form class="card stack" id="fShop">${shopForm(s)}<button class="btn go">Save shop settings</button></form><div class="stack" id="bizBox"></div></div>
     </div>`);
+  businessPanel($('#bizBox'), { me, catalog, refresh: async () => { pub = await api('GET', '/api/public/shop'); header(); await VIEWS.shop(); } }).catch(fail);
   $('#fShop').addEventListener('submit', (e) => { e.preventDefault(); const f = e.target; busy(f.querySelector('button.go'), async () => { await saveShop('/api/owner/shop', f); }).catch(fail); });
 };
 
@@ -533,8 +551,11 @@ function editDialog(k, id) {
     barbers: () => `${F('name', 'Name', x.name, 'required maxlength="40"')}${F('bio', 'Short bio', x.bio, 'maxlength="160"')}
       ${x.user_id ? `<p class="small mute">Signs in as ${esc(x.login)}.</p>` : `<fieldset class="stack card"><legend class="small mute">Optional: give them a login to see their own day</legend>${F('email', 'Login email', '', 'type="email" maxlength="254"')}${F('password', 'Temporary password', '', 'type="text" minlength="10" maxlength="200" autocomplete="off"')}<p class="hint small">They will be asked to change it the first time they sign in.</p></fieldset>`}`,
     services: () => `${F('name', 'Service', x.name, 'required maxlength="60"')}${F('blurb', 'Description', x.blurb, 'maxlength="160"')}
-      <div class="two"><label class="field">Minutes<select name="mins">${[30, 60, 90, 120, 150, 180].map((m) => `<option ${m === (x.mins || 30) ? 'selected' : ''}>${m}</option>`).join('')}</select></label>${F('price', 'Price', x.price ?? 0, 'type="number" min="0" required')}</div>
-      ${F('points', 'Points earned', x.points ?? 0, 'type="number" min="0" required')}`,
+      <div class="two">${F('mins', 'Minutes', x.mins || 30, 'type="number" min="5" max="480" step="5" required')}${F('points', 'Points earned', x.points ?? 0, 'type="number" min="0" required')}</div>
+      <div class="two">${F('price', `Price (${esc(cur())})`, rupees(x.price ?? 0), 'inputmode="decimal" required')}${F('priceMax', 'Up to <span class="hint">for a price range</span>', rupees(x.price_max), 'inputmode="decimal"')}</div>
+      <label class="field">Category<select name="categoryId"><option value="">None</option>${catalog.categories.map((k) => `<option value="${k.id}" ${k.id === x.category_id ? 'selected' : ''}>${esc(k.name)}</option>`).join('')}</select></label>
+      <div class="field">Who does it <span class="hint">none ticked means everyone</span><div class="days-pick">${catalog.barbers.filter((b) => b.active).map((b) => `<label><input type="checkbox" name="staffIds" data-multi="1" value="${b.id}" ${(x.staff_ids || []).includes(b.id) ? 'checked' : ''}>${esc(b.name)}</label>`).join('')}</div></div>
+      <label class="check"><input type="checkbox" name="online" ${x.online === false ? '' : 'checked'}> Bookable online</label>`,
     rewards: () => `${F('name', 'Reward', x.name, 'required maxlength="60"')}${F('cost', 'Points needed', x.cost ?? 100, 'type="number" min="1" required')}`,
   };
   const noun = { barbers: 'barber', services: 'service', rewards: 'reward' }[k];
@@ -543,7 +564,7 @@ function editDialog(k, id) {
     <p class="err" role="alert"></p><div class="row"><button class="btn go">Save</button><button type="button" class="btn ghost" data-close>Cancel</button></div></form>`);
   $('#fEdit').addEventListener('submit', (e) => {
     e.preventDefault(); const f = e.target, d = formData(f);
-    if (k === 'services') d.mins = Number(d.mins);
+    if (k === 'services') { d.price = toPaisa(d.price); d.priceMax = d.priceMax === '' ? null : toPaisa(d.priceMax); d.categoryId = d.categoryId ? Number(d.categoryId) : null; }
     if (d.email === '') { delete d.email; delete d.password; }
     busy(f.querySelector('button.go'), async () => {
       const r = await api(isNew ? 'POST' : 'PATCH', `/api/owner/${k}${isNew ? '' : '/' + id}`, d);
@@ -562,7 +583,7 @@ document.addEventListener('click', async (e) => {
   const { act, id } = t.dataset;
   try {
     switch (act) {
-      case 'barber': pick.barber = Number(id); pick.time = null; $$('.chair').forEach((b) => b.setAttribute('aria-pressed', b === t)); await loadDays(); break;
+      case 'barber': pick.barber = Number(id); pick.time = null; $$('.chair').forEach((b) => b.setAttribute('aria-pressed', b === t)); canDoMark(); await loadDays(); break;
       case 'svc': track('service_selected'); pick.svc = Number(id); pick.time = null; $$('.svc-opt').forEach((b) => b.setAttribute('aria-pressed', b === t)); await loadDays(); break;
       case 'day': pick.date = id; pick.time = null; $$('.day').forEach((b) => b.setAttribute('aria-pressed', b === t)); await loadSlots(); break;
       case 'time': track('service_selected'); track('time_selected'); pick.time = Number(id); $$('.time').forEach((b) => b.setAttribute('aria-pressed', b === t)); summary(); await refreshQuote(); break;
@@ -605,7 +626,21 @@ document.addEventListener('click', async (e) => {
       case 'dprev': deskDate = addDays(deskDate, -1); await VIEWS.desk(); break;
       case 'dnext': deskDate = addDays(deskDate, 1); await VIEWS.desk(); break;
       case 'dtoday': deskDate = shopNow().date; await VIEWS.desk(); break;
-      case 'block': t.disabled = true; await api('POST', '/api/blocks', { barberId: Number(t.dataset.b), date: deskDate, start: Number(t.dataset.m), mins: pub.shop.step }); toast(`Blocked ${hm(Number(t.dataset.m))}.`); await VIEWS.desk(); break;
+      case 'slot': {
+        const br = desk.barbers.find((x) => x.id === Number(t.dataset.b));
+        const services = deskCat.services.filter((x) => x.active !== 0 && (!(x.staff_ids || x.staffIds || []).length || (x.staff_ids || x.staffIds).includes(br.id)));
+        slotDialog({ shop: pub.shop, barber: br, date: deskDate, start: Number(t.dataset.m), services, onDone: () => VIEWS.desk().catch(fail) });
+        break;
+      }
+      case 'stage': t.disabled = true; await api('POST', `/api/bookings/${id}/stage`, { stage: t.dataset.k }); await VIEWS.desk(); break;
+      case 'move': moveDialog({ shop: pub.shop, booking: desk.bookings.find((x) => x.id === Number(id)), barbers: desk.barbers, onDone: () => VIEWS.desk().catch(fail) }); break;
+      case 'checkout': case 'sale': {
+        const b = act === 'checkout' ? desk.bookings.find((x) => x.id === Number(id)) : null;
+        checkoutDialog({ shop: pub.shop, booking: b, services: deskCat.services.filter((x) => x.active !== 0), products: deskCat.products.filter((p) => p.active), onDone: () => VIEWS.desk().catch(fail) });
+        break;
+      }
+      case 'seg': custSeg = t.dataset.k; await listCustomers(); break;
+      case 'newcust': newCustomerDialog(pub.shop, (cid) => { listCustomers(); openCustomer(cid); }); break;
       case 'unblock': t.disabled = true; await api('DELETE', `/api/blocks/${id}`); toast('Time freed.'); await VIEWS.desk(); break;
       case 'pay': case 'refund': await payDialog({ base: '/api', id: Number(id), kind: t.dataset.act === 'refund' ? 'refund' : 'payment', cur: cur(), onDone: () => VIEWS.desk().catch(fail) }); break;
       case 'done': { t.disabled = true; const r = await api('POST', `/api/bookings/${id}/status`, { status: 'completed' }); const b = t.getBoundingClientRect(); burst(b.left + b.width / 2, b.top, 40); toast(r.points ? `Done. ${r.points} points added.` : 'Marked done.'); await VIEWS.desk(); break; }
@@ -696,6 +731,8 @@ function bell() {
   try { r = await api('GET', '/api/auth/me'); } catch (e) { V().innerHTML = empty(esc(e.message), '<button class="btn go" id="retry">Try again</button>'); $('#retry').onclick = () => location.reload(); return; }
   if (!r.user) return location.replace('/login?next=' + encodeURIComponent('/app' + location.hash));
   me = r.user; setCsrf(r.csrf);
+  // Staff always work in their own shop, whatever shop this device last showed a customer.
+  if (me.role !== 'customer' && me.shopId) setShop(me.shopId, 'staffShop');
   pub = await api('GET', '/api/public/shop');
   // Remember the shop actually shown, so a stale or closed one is not asked for again.
   if (me.role === 'customer') setShop(pub.shop.slug);

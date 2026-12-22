@@ -14,7 +14,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import { openDb as openSqlite } from './lib/sqlite-db.js';
-import { runMigrations, ADOPT_SHOPS } from '../src/db.js';
+import { runMigrations } from '../src/db.js';
 
 // Parents before children, so foreign keys hold at every step.
 const TABLES = ['shops', 'users', 'sessions', 'barbers', 'services', 'rewards', 'promos', 'bookings', 'blocks', 'redemptions', 'points',
@@ -44,14 +44,20 @@ const norm = (rows) => JSON.stringify(rows.map((r) => Object.fromEntries(Object.
   .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
 
 // Every difference between the snapshot and PostgreSQL; empty means the copy is complete.
+// Money columns. PostgreSQL keeps them in paisa once 003_business.sql has run; SQLite always had whole rupees.
+const MONEY = { bookings: ['a', 'b', 'c', 'd'], payments: ['a'], gift_cards: ['a', 'b'] };
+
 export async function compare(lite, c) {
   const problems = [];
+  const paisa = (await c.query("SELECT 1 FROM schema_migrations WHERE name = '003_business.sql'")).rowCount > 0;
   for (const t of TABLES) {
     const a = lite.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n, b = Number((await c.query(`SELECT COUNT(*) AS n FROM ${t}`)).rows[0].n);
     if (a !== b) problems.push(`${t}: ${a} rows in SQLite, ${b} in PostgreSQL`);
   }
   for (const [name, sql] of Object.entries(CHECKS)) {
-    const a = norm(lite.prepare(sql).all()), b = norm((await c.query(sql)).rows);
+    const rows = (await c.query(sql)).rows;
+    if (paisa) for (const r of rows) for (const k of MONEY[name] ?? []) if (r[k] != null) r[k] = Number(r[k]) / 100;
+    const a = norm(lite.prepare(sql).all()), b = norm(rows);
     if (a !== b) problems.push(`${name} totals differ:\n  SQLite ${a}\n  PostgreSQL ${b}`);
   }
   // Every held time (booking or block) in SQLite is held in PostgreSQL, over the same minutes.
@@ -67,7 +73,8 @@ export async function copy(file, url, { log = console.log } = {}) {
   const { db: lite, cleanup } = snapshot(file);
   const pool = new pg.Pool({ connectionString: url, max: 1 });
   try {
-    await runMigrations(pool);
+    // The data goes into the first schema, the one SQLite matches; the later migrations then convert it like any other data.
+    await runMigrations(pool, { upTo: '001_init.sql' });
     const c = await pool.connect();
     try {
       await c.query("SELECT set_config('app.tenant', 'all', false)");
@@ -100,12 +107,19 @@ export async function copy(file, url, { log = console.log } = {}) {
         [h.shop_id, h.barber_id, h.date, h.start_min, h.end_min, h.tz, h.booking_id, h.block_id]);
       }
       log(`${'busy (from slots)'.padEnd(17)} ${held.length}`);
-      await c.query(ADOPT_SHOPS);
       const problems = await compare(lite, c);
       if (problems.length) throw new Error('The copy does not match, so nothing was kept:\n' + problems.join('\n'));
       await c.query('COMMIT');
       log('Copied and checked: every row count and money total matches.');
     } catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e; } finally { c.release(); }
+    await runMigrations(pool);
+    const c2 = await pool.connect();
+    try {
+      await c2.query("SELECT set_config('app.tenant', 'all', false)");
+      const problems = await compare(lite, c2);
+      if (problems.length) throw new Error('The later migrations changed the copied data:\n' + problems.join('\n'));
+    } finally { c2.release(); }
+    log('Later migrations applied, and everything still matches.');
   } finally { await pool.end(); lite.close(); cleanup(); }
 }
 
