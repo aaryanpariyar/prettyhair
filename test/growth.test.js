@@ -43,6 +43,7 @@ const uidOf = async (email) => (await app.db.prepare('SELECT id FROM users WHERE
 const pastVisit = async (uid, ref, price = 500) => Number((await app.db.prepare(`INSERT INTO bookings (shop_id, ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points)
   VALUES (1, ?, ?, 1, 1, 'Haircut', ?, 540, 30, ?, 40)`).run(ref, uid, addDays(today(), -1), price)).lastInsertRowid);
 
+// The seeded menu is in paisa: a haircut is Rs 500 = 50000.
 test('an automatic deal lowers the price only inside its window, and shows publicly', async () => {
   const owner = client(); await owner.login('owner@g.local');
   const d = dow(tomorrow());
@@ -54,11 +55,11 @@ test('an automatic deal lowers the price only inside its window, and shows publi
   const c = client(); await c.register('deal@g.local');
   const inside = await c.call('POST', '/api/bookings', { barberId: 2, serviceId: 1, date: tomorrow(), start: 540 });
   assert.equal(inside.status, 200);
-  assert.equal(inside.data.booking.price, 400);
-  assert.equal(inside.data.booking.discount, 100);
-  assert.equal(inside.data.booking.listPrice, 500);
+  assert.equal(inside.data.booking.price, 40000);
+  assert.equal(inside.data.booking.discount, 10000);
+  assert.equal(inside.data.booking.listPrice, 50000);
   const outside = await c.call('POST', '/api/bookings', { barberId: 2, serviceId: 1, date: tomorrow(), start: 720 });
-  assert.equal(outside.data.booking.price, 500, 'no discount at noon');
+  assert.equal(outside.data.booking.price, 50000, 'no discount at noon');
   await owner.call('PATCH', `/api/owner/promos/${made.data.id}`, { active: false });
   assert.ok(!(await client().call('GET', '/api/public/shop')).data.deals.some((x) => x.name === 'Quiet mornings'));
 });
@@ -66,7 +67,7 @@ test('an automatic deal lowers the price only inside its window, and shows publi
 test('promo codes: validated, once per customer, capped, and only for first visits when set', async () => {
   const owner = client(); await owner.login('owner@g.local');
   assert.equal((await owner.call('POST', '/api/owner/promos', { name: 'Bad', code: 'no spaces', kind: 'amount', value: 50 })).status, 400);
-  assert.equal((await owner.call('POST', '/api/owner/promos', { name: 'Flyer', code: 'flyer50', kind: 'amount', value: 50, maxUses: 2 })).status, 200);
+  assert.equal((await owner.call('POST', '/api/owner/promos', { name: 'Flyer', code: 'flyer50', kind: 'amount', value: 5000, maxUses: 2 })).status, 200);
   assert.equal((await owner.call('POST', '/api/owner/promos', { name: 'Dup', code: 'FLYER50', kind: 'amount', value: 10 })).status, 409);
   assert.equal((await owner.call('POST', '/api/owner/promos', { name: 'Welcome', code: 'HELLO', kind: 'percent', value: 50, firstVisit: true })).status, 200);
 
@@ -76,7 +77,7 @@ test('promo codes: validated, once per customer, capped, and only for first visi
   assert.equal((await a.call('POST', '/api/bookings', { barberId: 3, serviceId: 1, date: tomorrow(), start: 600, promoCode: 'nope' })).status, 400);
   const ok = await a.call('POST', '/api/bookings', { barberId: 3, serviceId: 1, date: tomorrow(), start: 600, promoCode: 'Flyer50' });
   assert.equal(ok.status, 200);
-  assert.equal(ok.data.booking.price, 450);
+  assert.equal(ok.data.booking.price, 45000);
   assert.match(ok.data.booking.promo, /FLYER50/);
   assert.equal((await a.call('POST', '/api/bookings', { barberId: 3, serviceId: 1, date: tomorrow(), start: 660, promoCode: 'FLYER50' })).status, 400, 'once per customer');
   assert.equal((await a.call('POST', '/api/bookings', { barberId: 3, serviceId: 1, date: tomorrow(), start: 660, promoCode: 'HELLO' })).status, 400, 'not a first visit any more');
@@ -87,7 +88,7 @@ test('promo codes: validated, once per customer, capped, and only for first visi
   const full = await c.call('GET', `/api/promos/quote?service=1&date=${tomorrow()}&start=750&code=FLYER50`);
   assert.equal(full.data.codeError, 'That code has been fully used.');
   const hello = await c.call('POST', '/api/bookings', { barberId: 3, serviceId: 1, date: tomorrow(), start: 750, promoCode: 'HELLO' });
-  assert.equal(hello.data.booking.price, 250, 'first-visit code works for a new customer');
+  assert.equal(hello.data.booking.price, 25000, 'first-visit code works for a new customer');
 });
 
 test('referrals: both get points once, after the friend\'s first finished visit', async () => {

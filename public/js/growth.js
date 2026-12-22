@@ -26,8 +26,10 @@ export function dealText(p, svcName = '') {
   return { off, when: bits.join(' · ') };
 }
 
-export async function growthView({ base, paint, onError, root, currency }) {
-  ctx = { base, paint, onError, root };
+export async function growthView({ base, paint, onError, root, currency, noDash = false }) {
+  ctx = { base, paint, onError, root, noDash };
+  // The owner's app has the dashboard under Money.
+  if (noDash && sub === 'dash') sub = 'report';
   cur = currency || cur;
   if (!root.dataset.growth) { root.dataset.growth = '1'; root.addEventListener('click', onClick); }
   await render();
@@ -35,7 +37,7 @@ export async function growthView({ base, paint, onError, root, currency }) {
 
 async function render() {
   const head = `<div class="h-row"><div><p class="eyebrow">Grow the shop</p><h1>Growth</h1></div></div>
-    <div class="seg-row" role="tablist">${SUBS.map(([k, l]) => `<button class="chip" role="tab" data-g="sub" data-k="${k}" aria-selected="${sub === k}">${l}</button>`).join('')}</div>`;
+    <div class="seg-row" role="tablist">${SUBS.filter(([k]) => !(ctx.noDash && k === 'dash')).map(([k, l]) => `<button class="chip" role="tab" data-g="sub" data-k="${k}" aria-selected="${sub === k}">${l}</button>`).join('')}</div>`;
   if (sub === 'dash') return dashboard({ ...ctx, rerender: render, admin: ctx.base === '/api/admin' }, head);
   if (sub === 'report') return report(head);
   if (sub === 'deals') return deals(head);

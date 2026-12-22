@@ -109,6 +109,19 @@ Shop money is stored in paisa (NPR x 100) everywhere since migration 003; the sc
 - **Checkout**: the booking plus extra services and products, a discount, a tip, and one or more payment methods that must add up to what is due (gift cards included). Product stock goes down with each sale and can never go below zero. A counter sale needs no booking. Sales count in revenue on the dashboard.
 - **Customers**: one record per business (walk-ins get one too, without a login), with phone, birthday, gender, tags and private notes, visits and money spent, and groups: new, regulars, VIP (top tenth by spend), not seen in 60 days, birthday this week.
 
+## Money: dashboard, expenses, staff pay, cash closing, goals
+
+The owner's **Money** tab (and managers given "money reports"). Migration 004 adds the tables; it only adds, nothing existing changes.
+
+- **Today**: bookings, completed, no-shows, money taken, cash against digital, and a month-end forecast (the daily average of the month's finished days carried to the end, plus what is already booked).
+- **Dashboard**: the period against the one before and the same dates last year; by service, category, staff, payment method, new against returning, online against walk-in; average ticket, staff time booked (from each person's working hours), revenue per staff hour, repeat rate, lifetime value, no-shows and the money lost to them, a weekday-by-hour heatmap, top customers, profit after expenses. CSV downloads as before.
+- **Profit and costs**: expenses in categories (rent, salaries, products, electricity, internet, marketing, other); monthly bills are entered on their day each month by the hourly job, once only. Profit by month for 12 months, as CSV or a one-page PDF. **VAT sales report**: money taken per day with VAT drawn out of VAT-inclusive prices at the rate set under Shop (0 means no VAT).
+- **Staff pay**: commission as a percent or a fixed amount, for everyone, one person, one service, or one person on one service (the most specific wins); tips go to the person who did the booking. Recording a payment enters it as a salaries expense, so "still owed" and profit both follow. CSV payout report.
+- **Cash closing**: opening cash + cash taken − cash refunded = expected; the counted amount and the difference are kept, one closing per day. The desk has a "Close the day" button for anyone allowed to take payments.
+- **Goals** for a day, week (Sunday to Saturday), month or year on revenue, bookings, new customers, average ticket, retail, online share or one person's revenue: target, actual, %, the daily pace still needed, and on track / at risk / behind. Suggestions are the last 3 full months +10%. Owners are notified at 50%, 100%, and when behind past half way, once each. A goal can repeat. Staff see the month's ranking on their desk unless the owner hides it.
+
+With 50,000 bookings on one shop, every Money screen answered in under 1 s on a laptop.
+
 ## Install on phones (iOS and Android)
 
 The site is an installable web app (PWA), so no app store is needed. Visitors tap **Get the app** on the website, the login page or the app header.

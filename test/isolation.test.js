@@ -51,6 +51,11 @@ before(async () => {
   const sale = await id('INSERT INTO sales (shop_id, booking_id, customer_id, subtotal, total) VALUES (?, ?, ?, 50000, 50000)', B, bk, cust);
   await q("INSERT INTO sale_items (sale_id, shop_id, kind, product_id, name, qty, unit, amount) VALUES (?, ?, 'product', ?, 'Wax', 1, 50000, 50000)").run(sale, B, prod);
   await q("INSERT INTO stock_moves (shop_id, product_id, delta, reason, sale_id) VALUES (?, ?, -1, 'sale', ?)").run(B, prod, sale);
+  const rec = await id("INSERT INTO recurring_expenses (shop_id, category, amount, day, starts) VALUES (?, 'rent', 2000000, 1, '2030-01-01')", B);
+  await q("INSERT INTO expenses (shop_id, day, category, amount, recurring_id) VALUES (?, '2030-01-01', 'rent', 2000000, ?)").run(B, rec);
+  await q("INSERT INTO commission_rules (shop_id, kind, value) VALUES (?, 'percent', 4000)").run(B);
+  await q("INSERT INTO cash_closings (shop_id, day, expected, counted, difference) VALUES (?, '2030-01-01', 1000, 900, -100)").run(B);
+  await q("INSERT INTO goals (shop_id, metric, period, starts, ends, target) VALUES (?, 'revenue', 'month', '2030-01-01', '2030-01-31', 100000)").run(B);
 });
 after(async () => { await stop(app); await dropDbs(); });
 

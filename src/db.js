@@ -11,7 +11,8 @@ const MIGRATIONS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..',
 export const APP_ROLE = 'bookflow_app';
 export const SHOP_TABLES = ['barbers', 'services', 'rewards', 'promos', 'bookings', 'blocks', 'busy', 'redemptions', 'points',
   'gift_cards', 'gift_moves', 'waitlist', 'events', 'qr_links', 'payments', 'subscriptions', 'invoices', 'invoice_lines', 'platform_payments',
-  'service_categories', 'service_staff', 'products', 'customers', 'sales', 'sale_items', 'stock_moves'];
+  'service_categories', 'service_staff', 'products', 'customers', 'sales', 'sale_items', 'stock_moves',
+  'recurring_expenses', 'expenses', 'commission_rules', 'cash_closings', 'goals'];
 // Shops that come from before plans existed (the SQLite copy, the demo seed) keep every feature and are not invoiced
 // until the admin sets their billing start. Their hours have been in use, so they count as set.
 export const ADOPT_SHOPS = `UPDATE shops SET hours_set = true;
@@ -193,11 +194,12 @@ async function seedShop(db) {
     await b.run('Rajan', 'Head barber. Skin fades and classic scissor cuts.', 1);
     await b.run('Suman', 'Beard sculpting and hot-towel shaves.', 2);
     await b.run('Bikash', 'Textured crops, kids cuts and modern styles.', 3);
+    // Prices in paisa (Rs 500 = 50000).
     const s = db.prepare('INSERT INTO services (name, blurb, mins, price, points, sort, shop_id) VALUES (?, ?, ?, ?, ?, ?, 1)');
-    await s.run('Haircut', 'Consultation, wash, cut and style.', 30, 500, 40, 1);
-    await s.run('Beard trim', 'Shape, line-up and hot towel finish.', 30, 300, 25, 2);
-    await s.run('Haircut and beard', 'The full service, cut plus beard.', 60, 700, 65, 3);
-    await s.run('Hot towel shave', 'Straight razor shave with hot towels.', 30, 400, 30, 4);
+    await s.run('Haircut', 'Consultation, wash, cut and style.', 30, 50000, 40, 1);
+    await s.run('Beard trim', 'Shape, line-up and hot towel finish.', 30, 30000, 25, 2);
+    await s.run('Haircut and beard', 'The full service, cut plus beard.', 60, 70000, 65, 3);
+    await s.run('Hot towel shave', 'Straight razor shave with hot towels.', 30, 40000, 30, 4);
     const r = db.prepare('INSERT INTO rewards (name, cost, shop_id) VALUES (?, ?, 1)');
     await r.run('Free beard trim', 150);
     await r.run('Free haircut', 300);

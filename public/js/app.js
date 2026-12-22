@@ -7,6 +7,7 @@ import { pushState, enablePush, disablePush, syncPush, forgetDevice } from './pu
 import { growthView } from './growth.js';
 import { payTag, payButtons, payDialog } from './pay.js';
 import { track, via } from './track.js';
+import { moneyView, closingDialog } from './money.js';
 import { slotDialog, moveDialog, checkoutDialog, customerForm, bindCustomerForm, newCustomerDialog, businessPanel, SEGMENT_NAME, seriesNote, stageTag, word } from './biz.js';
 
 const SVG = {
@@ -19,14 +20,15 @@ const SVG = {
   requests: '<path d="M20 12v9H4v-9M2 7h20v5H2zM12 22V7M12 7H7.5a2.5 2.5 0 1 1 0-5C11 2 12 7 12 7zM12 7h4.5a2.5 2.5 0 1 0 0-5C13 2 12 7 12 7z"/>',
   shop: '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/>',
   growth: '<path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/>',
+  money: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/>',
 };
 const TABS = {
   customer: [['book', 'Book'], ['visits', 'Visits'], ['rewards', 'Rewards'], ['profile', 'Profile']],
   barber: [['desk', 'My day'], ['profile', 'Profile']],
-  owner: [['desk', 'Desk'], ['customers', 'Customers'], ['requests', 'Rewards'], ['growth', 'Growth'], ['shop', 'Shop'], ['profile', 'Profile']],
+  owner: [['desk', 'Desk'], ['customers', 'Customers'], ['money', 'Money'], ['requests', 'Rewards'], ['growth', 'Growth'], ['shop', 'Shop'], ['profile', 'Profile']],
 };
 // Managers and receptionists see the owner's tabs that their role allows.
-const NEEDS = { desk: ['bookings'], customers: ['customers'], requests: ['checkout'], growth: ['marketing'], shop: ['menu', 'team', 'settings'], profile: [] };
+const NEEDS = { desk: ['bookings'], customers: ['customers'], money: ['finance'], requests: ['checkout'], growth: ['marketing'], shop: ['menu', 'team', 'settings'], profile: [] };
 const tabList = () => (me.can && me.role !== 'owner' ? TABS.owner.filter(([id]) => !NEEDS[id].length || NEEDS[id].some((k) => me.can[k])) : TABS[me.role]);
 const isDesk = () => ['owner', 'manager', 'receptionist'].includes(me.role);
 const STATUS = { booked: 'Booked', completed: 'Completed', noshow: 'No-show', cancelled: 'Cancelled' };
@@ -446,7 +448,8 @@ VIEWS.desk = async () => {
       <div class="fig ${ov.awaiting ? 'hot' : ''}"><b>${ov.awaiting}</b><span>awaiting check-off</span></div><div class="fig"><b>${ov.customers}</b><span>customers</span></div>
       <div class="fig"><b class="num">${esc(money(ov.revenue, cur()))}</b><span>taken this month, after refunds</span></div><div class="fig"><b class="num">${esc(money(ov.expected, cur()))}</b><span>expected from upcoming bookings</span></div><div class="fig ${ov.requests ? 'hot' : ''}"><b>${ov.requests}</b><span>reward requests</span></div></div>` : ''}
     <div id="pushNudge"></div>
-    <div class="row"><p class="mute small grow">${plural(live.filter((b) => b.status === 'booked').length, 'booking')} open. Tap a free time to book a walk-in or caller, or to block it. New online bookings show up here by themselves.</p>${isDesk() ? '<button class="btn ghost sm" data-act="sale">Counter sale</button>' : ''}</div>
+    <div class="row"><p class="mute small grow">${plural(live.filter((b) => b.status === 'booked').length, 'booking')} open. Tap a free time to book a walk-in or caller, or to block it. New online bookings show up here by themselves.</p>${isDesk() && me.can?.checkout ? '<button class="btn ghost sm" data-act="sale">Counter sale</button><button class="btn ghost sm" data-act="closeday">Close the day</button>' : ''}</div>
+    <div id="lb"></div>
     ${d.waiting ? `<p class="tag warn">${plural(d.waiting, 'customer')} on the waitlist for this day. Freeing a time pings them straight away.</p>` : ''}
     ${d.closed ? '<p class="tag warn">The shop is closed on this day.</p>' : ''}
     ${outside.length ? `<div class="section"><h2>Outside current hours</h2><div class="lane">${outside.map((b) => appt(b).replace(/data-r="[^"]*"/, '')).join('')}</div></div>` : ''}
@@ -461,6 +464,12 @@ VIEWS.desk = async () => {
     $('#nudgeOn')?.addEventListener('click', (e) => busy(e.target, async () => { await enablePush(); box.innerHTML = ''; toast('Done. You will get a ping for new bookings.'); }).catch(fail));
   }).catch(() => {});
   $('#dpick').addEventListener('change', (e) => { if (e.target.value) { deskDate = e.target.value; VIEWS.desk().catch(fail); } });
+  if (me.role === 'barber') {
+    api('GET', '/api/staff/leaderboard').then((lb) => {
+      if (!lb.on || !lb.rows.length || !$('#lb')) return;
+      $('#lb').innerHTML = `<div class="card stack"><h3>This month</h3>${lb.rows.map((x) => `<div class="item ${x.barberId === me.barberId ? 'hot' : ''}"><span class="grow">${x.rank}. ${esc(x.name)}</span><span class="small mute">${plural(x.services, 'service')}</span><b class="num">${esc(money(x.revenue, cur()))}</b></div>`).join('')}</div>`;
+    }).catch(() => {});
+  }
 };
 
 // ======================= owner: customers =======================
@@ -513,7 +522,8 @@ VIEWS.requests = async () => {
 };
 
 // ======================= owner: growth =======================
-VIEWS.growth = () => growthView({ base: '/api/owner', paint, onError: fail, root: V(), currency: cur() });
+VIEWS.growth = () => growthView({ base: '/api/owner', paint, onError: fail, root: V(), currency: cur(), noDash: true });
+VIEWS.money = () => moneyView({ paint, onError: fail, root: V(), currency: cur() });
 
 // ======================= owner: shop =======================
 let catalog = null, deskCat = null;
@@ -640,6 +650,7 @@ document.addEventListener('click', async (e) => {
         break;
       }
       case 'seg': custSeg = t.dataset.k; await listCustomers(); break;
+      case 'closeday': await closingDialog(cur()); break;
       case 'newcust': newCustomerDialog(pub.shop, (cid) => { listCustomers(); openCustomer(cid); }); break;
       case 'unblock': t.disabled = true; await api('DELETE', `/api/blocks/${id}`); toast('Time freed.'); await VIEWS.desk(); break;
       case 'pay': case 'refund': await payDialog({ base: '/api', id: Number(id), kind: t.dataset.act === 'refund' ? 'refund' : 'payment', cur: cur(), onDone: () => VIEWS.desk().catch(fail) }); break;

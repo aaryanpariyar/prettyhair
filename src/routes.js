@@ -5,6 +5,7 @@ import { createNotifier } from './notify.js';
 import { registerPlatform } from './platform.js';
 import { planOf } from './billing.js';
 import { WORDS, TEAM_MODES } from './presets.js';
+import { registerMoney } from './money.js';
 import { shopNow, isDate, addDays, dow, hm, toMin, utcRange } from './time.js';
 import {
   HttpError, bad, str, int, bool, email, phone, password,
@@ -44,7 +45,7 @@ export async function registerRoutes(app) {
     step: s.step_min, bookingDays: s.booking_days, cancelHours: s.cancel_hours, maxUpcoming: s.max_upcoming,
     notice: s.notice, paused: !!s.paused, remindDays: s.remind_days, refPoints: s.ref_points,
     preset: s.preset, word: s.word, teamMode: s.team_mode, modules: s.modules, bufferMin: s.buffer_min, noticeMin: s.notice_min,
-    maxPerDay: s.max_per_day, reminderHours: s.reminder_hours,
+    maxPerDay: s.max_per_day, reminderHours: s.reminder_hours, leaderboard: s.leaderboard, vatBp: s.vat_bp,
   });
   // The shop as one staff member sees it: their own working days and hours, if they have them.
   const forStaff = (s, b) => (b?.work ? {
@@ -933,7 +934,7 @@ export async function registerRoutes(app) {
   async function ledger(s, from, to) {
     const [a, z] = utcRange(from, to, s.tz);
     return (await q(`SELECT p.kind, p.amount, p.method, p.note, p.created_at, b.id AS booking_id, COALESCE(b.ref, 'SALE-' || sa.id) AS ref, COALESCE(b.source, 'walk_in') AS source,
-          b.channel, b.campaign, b.barber_id, br.name AS barber, COALESCE(b.service, 'Shop sale') AS service, COALESCE(b.customer_id, sa.customer_id) AS customer_id,
+          b.channel, b.campaign, b.barber_id, br.name AS barber, COALESCE(b.service, 'Shop sale') AS service, b.service_id, COALESCE(b.customer_id, sa.customer_id) AS customer_id,
           u.name AS customer, b.promo_id, pu.name AS taken_by
         FROM payments p LEFT JOIN sales sa ON sa.id = p.sale_id LEFT JOIN bookings b ON b.id = COALESCE(p.booking_id, sa.booking_id)
         LEFT JOIN barbers br ON br.id = b.barber_id LEFT JOIN users u ON u.id = COALESCE(b.customer_id, sa.customer_id)
@@ -1868,6 +1869,8 @@ export async function registerRoutes(app) {
       noticeMin: v('noticeMin', (x) => int(x, 'Booking notice', { min: 0, max: 10_080 })),
       maxPerDay: v('maxPerDay', (x) => int(x, 'Bookings per person per day', { min: 0, max: 20 })),
       reminderHours: v('reminderHours', (x) => int(x, 'Reminder', { min: 0, max: 72 })),
+      leaderboard: v('leaderboard', (x) => bool(x)),
+      vatBp: v('vatBp', (x) => int(x, 'VAT rate', { min: 0, max: 5000 })),
     };
     let perms = null;
     if (b.perms !== undefined) {
@@ -1882,8 +1885,8 @@ export async function registerRoutes(app) {
         if (!n && ctx.user.role === 'owner') await q('INSERT INTO barbers (shop_id, name, user_id, active) VALUES (?, ?, ?, 1)').run(s.id, ctx.user.name, ctx.user.id);
       }
       await q(`UPDATE shops SET word = ?, team_mode = ?, modules = ?, buffer_min = ?, notice_min = ?, max_per_day = ?, reminder_hours = ?,
-          perms = COALESCE(?::jsonb, perms) WHERE id = ?`)
-        .run(next.word, next.teamMode, next.modules, next.bufferMin, next.noticeMin, next.maxPerDay, next.reminderHours, perms && JSON.stringify(perms), s.id);
+          leaderboard = ?, vat_bp = ?, perms = COALESCE(?::jsonb, perms) WHERE id = ?`)
+        .run(next.word, next.teamMode, next.modules, next.bufferMin, next.noticeMin, next.maxPerDay, next.reminderHours, next.leaderboard, next.vatBp, perms && JSON.stringify(perms), s.id);
     });
     await audit(ctx, 'business.updated', `#${s.id} ${JSON.stringify({ ...next, perms: !!perms })}`);
     events.emit('shop', { shopId: s.id });
@@ -2159,7 +2162,7 @@ export async function registerRoutes(app) {
       if (booking) {
         if (await q('SELECT 1 FROM sales WHERE booking_id = ?').get(booking.id)) throw conflict('This booking has already been checked out.');
         const x = await q('SELECT * FROM bookings WHERE id = ? FOR UPDATE').get(booking.id);
-        lines.push({ kind: 'service', serviceId: x.service_id, barberId: x.barber_id, name: x.service, qty: 1, unit: x.price });
+        lines.push({ kind: 'service', serviceId: x.service_id, barberId: x.barber_id, name: x.service, qty: 1, unit: x.price, forBooking: true });
         booking = { ...booking, ...x };
       }
       for (const it of b.items) {
@@ -2185,8 +2188,8 @@ export async function registerRoutes(app) {
       const id = Number((await q('INSERT INTO sales (shop_id, booking_id, customer_id, subtotal, discount, tip, total, note, request_id, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(s.id, booking?.id ?? null, customerId, subtotal, discount, tip, total, note, requestId, ctx.user.id)).lastInsertRowid);
       for (const l of lines) {
-        await q('INSERT INTO sale_items (sale_id, shop_id, kind, service_id, product_id, barber_id, name, qty, unit, amount) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-          .run(id, s.id, l.kind, l.serviceId ?? null, l.productId ?? null, l.barberId, l.name, l.qty, l.unit, l.qty * l.unit);
+        await q('INSERT INTO sale_items (sale_id, shop_id, kind, service_id, product_id, barber_id, name, qty, unit, amount, for_booking) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(id, s.id, l.kind, l.serviceId ?? null, l.productId ?? null, l.barberId, l.name, l.qty, l.unit, l.qty * l.unit, !!l.forBooking);
         if (l.kind === 'product') await moveStock(ctx, s.id, l.productId, -l.qty, 'sale', id);
       }
       for (const p of payments) {
@@ -2223,4 +2226,5 @@ export async function registerRoutes(app) {
   }
 
   await registerPlatform(app, { q, audit, makeLogin, shopSlug, shopOf, activeShopIds, events, rate });
+  registerMoney(app, { q, db, tx, shared, can, OWNER, STAFF_AUTH, ctxShop, shopOf, activeShopIds, ledger, metrics, periodOf, audit, toCsv, mine, notifier, fire, MAX_MONEY });
 }

@@ -33,6 +33,10 @@ app.notifier.start();
 const bill = () => runBilling(app.db).then((n) => { if (n) console.log(`Billing: made ${n} invoice(s).`); }).catch((e) => console.error('Billing', e));
 setTimeout(bill, 10_000).unref();
 setInterval(bill, 60 * 60_000).unref();
+// Monthly expenses, goal alerts and repeating goals. Safe to run any number of times.
+const money = () => app.moneyJobs().catch((e) => console.error('Money jobs', e));
+setTimeout(money, 20_000).unref();
+setInterval(money, 60 * 60_000).unref();
 
 app.server.listen(config.port, config.host, () => {
   console.log(`Iris Salon running on http://${config.host}:${config.port} (${config.production ? 'production' : 'development'})`);

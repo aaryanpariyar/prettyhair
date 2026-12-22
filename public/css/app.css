@@ -348,3 +348,16 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 14.5px; }
 .tbl.perms input { width: 20px; height: 20px; }
 details.card > summary { cursor: pointer; font-weight: 700; }
 details.card[open] > summary { margin-bottom: 12px; }
+
+/* money */
+.heat { border-collapse: separate; border-spacing: 3px; font-size: 12px; }
+.heat th { color: var(--mute); font-weight: 600; padding: 2px 4px; }
+.heat td { min-width: 30px; height: 28px; text-align: center; border-radius: 6px; background: var(--panel); color: var(--ink); }
+.heat td.h1 { background: rgba(45, 200, 190, .18); } .heat td.h2 { background: rgba(45, 200, 190, .35); }
+.heat td.h3 { background: rgba(45, 200, 190, .55); } .heat td.h4 { background: rgba(45, 200, 190, .8); color: #041416; font-weight: 700; }
+.tbl td.neg { color: var(--red); }
+.tbl td.pl { min-width: 120px; }
+.tbl td.pl .meter { display: block; height: 6px; margin: 2px 0; }
+.meter.cost i { background: var(--red); }
+.goal .meter.big { height: 12px; }
+.tbl td.pl .meter:first-child i, .goal .meter i { background: var(--teal); }

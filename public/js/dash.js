@@ -43,9 +43,10 @@ export async function dashboard(c, head) {
       <label class="field">To<input type="date" name="to" value="${esc(to)}" required></label><button class="btn go sm">Show</button></form>`;
   if (range === 'custom' && !(from && to)) return ctx.paint(`${head}${filters}<p class="mute">Pick a start and end day (up to a year).</p>`);
   ctx.paint(`${head}${filters}<div class="dash-loading" aria-busy="true"><div class="figs">${'<div class="fig skel"><b>&nbsp;</b><span>&nbsp;</span></div>'.repeat(6)}</div></div>`);
-  let r, shops = null, f;
+  let r, shops = null, f, ins;
   try {
-    [r, f, shops] = await Promise.all([api('GET', `${ctx.base}/analytics?${query()}`), api('GET', `${ctx.base}/funnel?${query()}`), ctx.admin ? api('GET', `/api/admin/analytics/shops?${query()}`) : null]);
+    [r, f, shops, ins] = await Promise.all([api('GET', `${ctx.base}/analytics?${query()}`), api('GET', `${ctx.base}/funnel?${query()}`), ctx.admin ? api('GET', `/api/admin/analytics/shops?${query()}`) : null,
+      api('GET', `${ctx.base}/insights?${query()}`)]);
   } catch (e) {
     return ctx.paint(`${head}${filters}<div class="empty" role="alert"><p>Could not load the numbers: ${esc(e.message)}</p><button class="btn ghost sm" data-d="retry">Try again</button></div>`);
   }
@@ -69,6 +70,7 @@ export async function dashboard(c, head) {
       ${fig(pc(n.noshowRate), `no-shows (${n.noshows} of ${n.completed + n.noshows} due)`, change(n.noshowRate, b.noshowRate, { points: true, upIsBad: true }), n.noshowRate > 10)}
     </div>
     <p class="small mute dash-vs">Arrows compare with ${esc(span(p.prevFrom, p.prevTo))}.</p>
+    ${insights(ins, n)}
     <div class="grid2">
       <div class="card stack"><h2>Not counted as revenue</h2>
         <div class="item"><span class="grow">Expected from upcoming bookings in this period</span><b class="num">${$m(r.expected)}</b></div>
@@ -103,6 +105,29 @@ export async function dashboard(c, head) {
     $$('.bars i', ctx.root).forEach((i) => { i.style.height = Math.max(2, Number(i.dataset.h) * 1.3) + 'px'; });
     $$('.funnel i[data-w]', ctx.root).forEach((i) => { i.style.width = i.dataset.w + '%'; });
   });
+}
+
+// Last year, staff time, customer value, no-shows, profit, categories, new vs returning, top customers and the week's heatmap.
+function insights(i, n) {
+  const ly = i.lastYear, max = Math.max(1, ...i.heat.map((h) => h.n));
+  const hours = i.heat.length ? Array.from({ length: Math.max(...i.heat.map((h) => h.hour)) - Math.min(...i.heat.map((h) => h.hour)) + 1 }, (_, k) => Math.min(...i.heat.map((h) => h.hour)) + k) : [];
+  const cell = new Map(i.heat.map((h) => [`${h.dow}:${h.hour}`, h.n]));
+  return `<div class="figs dash-figs section">
+      ${fig($m(ly.revenue), `same dates last year (${esc(span(ly.from, ly.to))})`, change(n.revenue, ly.revenue))}
+      ${fig(pc(i.utilisation), `of staff time booked (${i.bookedHours} of ${i.staffHours} hours)`)}
+      ${fig(i.perStaffHour == null ? '–' : $m(i.perStaffHour), 'revenue per staff hour')}
+      ${fig($m(i.lifetimeValue), 'average customer lifetime value')}
+      ${fig($m(i.noshows.lost), `lost to ${plural(i.noshows.count, 'no-show')}`, '', i.noshows.count > 0)}
+      ${fig($m(i.profit), `profit after ${$m(i.expenses)} expenses`, '', i.profit < 0)}
+    </div>
+    <div class="grid2 section">
+      <div class="stack"><h2>By category</h2>${table(i.categories, [['Category', (x) => esc(x.name)], ['Revenue', (x) => $m(x.revenue), 'num']], 'Nothing in this period.')}
+        <h2>New and returning</h2>${table([{ k: 'First visit in this period', v: i.newVsReturning.new }, { k: 'Been before', v: i.newVsReturning.returning }], [['Customers', (x) => x.k], ['Revenue', (x) => $m(x.v), 'num']], '')}</div>
+      <div class="stack"><h2>Top customers</h2>${table(i.topCustomers, [['Customer', (x) => esc(x.name)], ['Revenue', (x) => $m(x.revenue), 'num']], 'Nothing in this period.')}</div>
+    </div>
+    ${hours.length ? `<div class="card stack section"><h2>When people come</h2><p class="small mute">Bookings by weekday and starting hour; darker is busier.</p>
+      <div class="tbl-wrap"><table class="heat"><thead><tr><th></th>${hours.map((h) => `<th>${String(h).padStart(2, '0')}</th>`).join('')}</tr></thead><tbody>
+      ${WEEK.map((d) => `<tr><th>${DOW[d]}</th>${hours.map((h) => { const v = cell.get(`${d}:${h}`) || 0; return `<td class="h${v ? Math.ceil((v / max) * 4) : 0}" title="${DOW[d]} ${h}:00: ${plural(v, 'booking')}">${v || ''}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div></div>` : ''}`;
 }
 
 const again = () => ctx.rerender().catch(ctx.onError);
