@@ -6,6 +6,7 @@ import { registerPlatform } from './platform.js';
 import { planOf } from './billing.js';
 import { WORDS, TEAM_MODES } from './presets.js';
 import { registerMoney } from './money.js';
+import { registerCustomer } from './customer.js';
 import { shopNow, isDate, addDays, dow, hm, toMin, utcRange } from './time.js';
 import {
   HttpError, bad, str, int, bool, email, phone, password,
@@ -45,7 +46,7 @@ export async function registerRoutes(app) {
     step: s.step_min, bookingDays: s.booking_days, cancelHours: s.cancel_hours, maxUpcoming: s.max_upcoming,
     notice: s.notice, paused: !!s.paused, remindDays: s.remind_days, refPoints: s.ref_points,
     preset: s.preset, word: s.word, teamMode: s.team_mode, modules: s.modules, bufferMin: s.buffer_min, noticeMin: s.notice_min,
-    maxPerDay: s.max_per_day, reminderHours: s.reminder_hours, leaderboard: s.leaderboard, vatBp: s.vat_bp,
+    maxPerDay: s.max_per_day, reminderHours: s.reminder_hours, leaderboard: s.leaderboard, vatBp: s.vat_bp, smsOn: s.sms_on, reviewUrl: s.review_url,
   });
   // The shop as one staff member sees it: their own working days and hours, if they have them.
   const forStaff = (s, b) => (b?.work ? {
@@ -286,7 +287,7 @@ export async function registerRoutes(app) {
       listPrice: b.list_price ?? b.price, discount: b.discount || 0, promo: b.promo_label || '',
       status: b.status, note: b.note, createdAt: b.created_at, shopId: b.shop_id,
       source: b.source, completedAt: b.completed_at, cancelledAt: b.cancelled_at,
-      arrivedAt: b.arrived_at ?? null, startedAt: b.started_at ?? null, series: b.series ?? null,
+      arrivedAt: b.arrived_at ?? null, startedAt: b.started_at ?? null, series: b.series ?? null, visit: b.visit ?? null,
       payment: { status: b.payment_status, method: b.payment_method, paid: b.paid_amount, refunded: b.refunded_amount,
         due: b.status === 'cancelled' ? 0 : Math.max(0, b.price - (b.paid_amount - b.refunded_amount)), paidAt: b.paid_at, refundedAt: b.refunded_at },
       ...(b.shop_name !== undefined ? { shop: b.shop_name, shopSlug: b.shop_slug } : {}),
@@ -378,8 +379,11 @@ export async function registerRoutes(app) {
       await q("UPDATE redemptions SET status = 'cancelled' WHERE customer_id = ? AND status = 'asked'").run(uid);
       await q('DELETE FROM waitlist WHERE customer_id = ?').run(uid);
       await q('UPDATE barbers SET user_id = NULL WHERE user_id = ?').run(uid);
-      await q(`UPDATE users SET name = 'Deleted user', email = ?, phone = '', active = 0, password_hash = ?, must_change_password = 0 WHERE id = ?`)
-        .run(`deleted-${uid}-${crypto.randomBytes(4).toString('hex')}@invalid`, 'disabled', uid);
+      await q(`UPDATE users SET name = 'Deleted user', email = ?, phone = '', active = 0, password_hash = ?, must_change_password = 0,
+          phone_verified = false, birthday = NULL WHERE id = ?`).run(`deleted-${uid}-${crypto.randomBytes(4).toString('hex')}@invalid`, 'disabled', uid);
+      // Each business's own record of them, and the texts sent to them, keep no name, number or notes.
+      await q("UPDATE customers SET name = 'Deleted customer', phone = '', birthday = NULL, notes = '', tags = '{}' WHERE user_id = ?").run(uid);
+      await q("UPDATE sms_log SET phone = '', body = '(deleted)' WHERE user_id = ?").run(uid);
       await q('DELETE FROM sessions WHERE user_id = ?').run(uid);
     });
     for (const b of future) await freed(b.barber_id, b.date);
@@ -440,6 +444,7 @@ export async function registerRoutes(app) {
           COALESCE((SELECT array_agg(ss.barber_id) FROM service_staff ss WHERE ss.service_id = sv.id), '{}') AS "staffIds"
         FROM services sv WHERE sv.active = 1 AND sv.online AND sv.shop_id = ? ORDER BY sv.sort, sv.id`).all(s.id),
       categories: await q('SELECT id, name, name_ne AS "nameNe" FROM service_categories WHERE shop_id = ? ORDER BY sort, id').all(s.id),
+      products: await q('SELECT id, name, price FROM products WHERE shop_id = ? AND active ORDER BY name').all(s.id),
       rewards: await q('SELECT id, name, cost FROM rewards WHERE active = 1 AND shop_id = ? ORDER BY cost').all(s.id),
       deals: (await q(`SELECT p.*, (SELECT COUNT(*) FROM bookings b WHERE b.promo_id = p.id AND b.status != 'cancelled') AS uses FROM promos p
         WHERE p.active = 1 AND p.code IS NULL AND p.shop_id = ? AND (p.ends IS NULL OR p.ends >= ?) ORDER BY p.id`).all(s.id, shopNow(s.tz).date))
@@ -520,7 +525,10 @@ export async function registerRoutes(app) {
   });
   r.add('POST', '/api/auth/password', { auth: 'app' }, changePassword);
   r.add('PATCH', '/api/auth/profile', { auth: 'app' }, async (ctx) => {
-    const name = str(ctx.body.name, 'Name', { min: 2, max: 60 }), ph = phone(ctx.body.phone, ctx.user.role === 'customer');
+    const name = str(ctx.body.name, 'Name', { min: 2, max: 60 });
+    // A number confirmed by a code stays as it is: it is how that person signs in.
+    const cur = await q('SELECT phone, phone_verified FROM users WHERE id = ?').get(ctx.user.id);
+    const ph = cur.phone_verified ? cur.phone : phone(ctx.body.phone, ctx.user.role === 'customer');
     await q('UPDATE users SET name = ?, phone = ? WHERE id = ?').run(name, ph, ctx.user.id);
     if (ctx.user.role === 'barber') await q('UPDATE barbers SET name = ? WHERE user_id = ?').run(name, ctx.user.id);
     await audit(ctx, 'profile.updated');
@@ -675,46 +683,7 @@ export async function registerRoutes(app) {
     return { ok: true };
   });
 
-  r.add('POST', '/api/bookings', CUSTOMER, async (ctx) => {
-    rate(ctx, 'book', 20, 60 * 60_000);
-    // The barber decides the shop. The service must be on that same shop's menu.
-    const barber = await activeBarber(ctx.body.barberId);
-    const s = forStaff(await shopOf(barber.shop_id), barber);
-    if (s.paused) throw conflict('Online booking is paused right now. Please call the shop.');
-    const svc = await openService(ctx.body.serviceId, s.id);
-    if (!svc.online) throw conflict('This service is booked at the counter. Please call the shop.');
-    await canDo(svc.id, barber);
-    const date = ctx.body.date;
-    const start = checkTime(s, date, ctx.body.start, svc.mins);
-    const note = str(ctx.body.note, 'Note', { max: 200, required: false });
-    const now = shopNow(s.tz), from = via(ctx.body.via);
-    const id = await tx(db, async () => {
-      // Counted inside the transaction, so a burst of requests cannot get past the limit together.
-      const upcoming = (await q("SELECT COUNT(*) AS n FROM bookings WHERE customer_id = ? AND shop_id = ? AND status = 'booked' AND (date > ? OR (date = ? AND start_min > ?))")
-        .get(ctx.user.id, s.id, now.date, now.date, now.min)).n;
-      if (upcoming >= s.maxUpcoming) throw conflict(`You already have ${upcoming} upcoming bookings. Cancel one to book another.`);
-      if (s.maxPerDay && (await q("SELECT COUNT(*) AS n FROM bookings WHERE customer_id = ? AND shop_id = ? AND status = 'booked' AND date = ?").get(ctx.user.id, s.id, date)).n >= s.maxPerDay) {
-        throw conflict(`You can book ${s.maxPerDay} time${s.maxPerDay === 1 ? '' : 's'} a day here.`);
-      }
-      const pr = await pricing(svc, date, start, ctx.user.id, ctx.body.promoCode);
-      if (pr.codeError && !pr.codeError.startsWith('A better deal')) throw bad(pr.codeError);
-      let ref;
-      do { ref = shortCode(6); } while (await q('SELECT 1 FROM bookings WHERE ref = ?').get(ref));
-      // The menu price, discount and final price are copied onto the booking, so later menu changes never alter it.
-      const bid = Number((await q(`INSERT INTO bookings (ref, customer_id, barber_id, service_id, service, date, start_min, mins, price, points, note, list_price, discount, promo_id, promo_label, shop_id, source, payment_status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', 'unpaid')`).run(ref, ctx.user.id, barber.id, svc.id, svc.name, date, start, svc.mins, pr.price, svc.points, note, pr.list, pr.discount, pr.promoId, pr.label, s.id)).lastInsertRowid);
-      await claimSlots(s, barber.id, date, start, svc.mins, { booking: bid });
-      await knowCustomer(s.id, ctx.user.id);
-      await q('DELETE FROM waitlist WHERE customer_id = ? AND date = ? AND shop_id = ?').run(ctx.user.id, date, s.id);
-      await q('UPDATE bookings SET channel = ?, campaign = ? WHERE id = ?').run(from.channel, from.campaign, bid);
-      await track(s.id, 'booking_confirmed', from);
-      return bid;
-    });
-    slotsChanged(barber.id, date);
-    await fire(async () => notifier.bookingEvent('created', await q('SELECT * FROM bookings WHERE id = ?').get(id)));
-    await audit(ctx, 'booking.created', `#${id} ${date} ${hm(start)} barber ${barber.id}`);
-    return { booking: serialBooking(await q(BOOKING_SELECT + ' WHERE b.id = ?').get(id)) };
-  });
+  // Booking online (signed in or as a guest) is in customer.js.
 
   r.add('POST', '/api/bookings/:id/cancel', { auth: 'app' }, async (ctx) => {
     const b = await getBooking(ctx.params.id), s = await shopOf(b.shop_id);
@@ -723,9 +692,9 @@ export async function registerRoutes(app) {
       if (minutesUntil(s, b.date, b.start_min) < s.cancelHours * 60) throw conflict(`Bookings can be cancelled online up to ${s.cancelHours} hour(s) before. Please call the shop.`);
     } else canStaffTouch(ctx.user, b);
     if (b.status !== 'booked') throw conflict('This booking is no longer active.');
-    await cancelBooking(b);
-    await fire(() => notifier.bookingEvent('cancelled', b, { by: ctx.user.id }));
-    await audit(ctx, 'booking.cancelled', `#${b.id}`);
+    // A customer cancels their whole visit; staff cancel the one booking.
+    const gone = await app.cancelVisit(ctx.user.role === 'customer' ? await app.visitOf(b) : [{ ...b, barber_name: b.barber_name }], ctx.user.id);
+    await audit(ctx, 'booking.cancelled', `#${gone.map((x) => x.id).join(',')}`);
     return { ok: true };
   });
 
@@ -755,7 +724,9 @@ export async function registerRoutes(app) {
   r.add('POST', '/api/my/delete', CUSTOMER, async (ctx) => {
     rate(ctx, 'pw', 10, 15 * 60_000);
     const u = await q('SELECT * FROM users WHERE id = ?').get(ctx.user.id);
-    if (!(await verifyPassword(String(ctx.body.password ?? '').slice(0, 200), u.password_hash))) throw bad('Your password is not right.');
+    // People who sign in by phone confirm with a fresh code instead of a password.
+    if (u.password_hash === 'disabled') await app.checkCode(u.phone, ctx.body.code);
+    else if (!(await verifyPassword(String(ctx.body.password ?? '').slice(0, 200), u.password_hash))) throw bad('Your password is not right.');
     await audit(ctx, 'account.deleted.self');
     await anonymize(u.id);
     await sessions.destroy(ctx.res, ctx, 'app');
@@ -2090,6 +2061,8 @@ export async function registerRoutes(app) {
     });
     for (const d of dates) slotsChanged(barber.id, d);
     await fire(async () => notifier.bookingEvent('created', await q('SELECT * FROM bookings WHERE id = ?').get(ids[0]), { by: ctx.user.id }));
+    // Someone booked ahead (by phone, or a walk-in coming back later) gets a text; someone already here does not.
+    if (!b.arrived) await app.textVisit('confirm', [ids[0]]);
     await audit(ctx, 'booking.desk', `#${ids.join(',')} ${source} ${b.date} ${hm(start)} barber ${barber.id}`);
     return { bookings: await Promise.all(ids.map(staffBooking)) };
   });
@@ -2125,6 +2098,7 @@ export async function registerRoutes(app) {
     });
     await freed(b.barber_id, b.date);
     slotsChanged(barber.id, date);
+    if (date !== b.date || start !== b.start_min) await app.textVisit('moved', [b.id]);
     await audit(ctx, 'booking.moved', `#${b.id} ${b.date} ${hm(b.start_min)} -> ${date} ${hm(start)} barber ${barber.id}`);
     return { booking: await staffBooking(b.id) };
   });
@@ -2226,5 +2200,9 @@ export async function registerRoutes(app) {
   }
 
   await registerPlatform(app, { q, audit, makeLogin, shopSlug, shopOf, activeShopIds, events, rate });
+  registerCustomer(app, {
+    q, db, tx, rate, audit, ctxShop, shopOf, forStaff, activeBarber, openService, checkTime, claimSlots, freeStarts, minutesUntil,
+    pricing, knowCustomer, slotsChanged, freed, track, via, notifier, fire, serialBooking, publicUser, refCode, can, CUSTOMER, ADMIN,
+  });
   registerMoney(app, { q, db, tx, shared, can, OWNER, STAFF_AUTH, ctxShop, shopOf, activeShopIds, ledger, metrics, periodOf, audit, toCsv, mine, notifier, fire, MAX_MONEY });
 }

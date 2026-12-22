@@ -56,6 +56,8 @@ before(async () => {
   await q("INSERT INTO commission_rules (shop_id, kind, value) VALUES (?, 'percent', 4000)").run(B);
   await q("INSERT INTO cash_closings (shop_id, day, expected, counted, difference) VALUES (?, '2030-01-01', 1000, 900, -100)").run(B);
   await q("INSERT INTO goals (shop_id, metric, period, starts, ends, target) VALUES (?, 'revenue', 'month', '2030-01-01', '2030-01-31', 100000)").run(B);
+  await q("INSERT INTO sms_templates (shop_id, kind, lang, body) VALUES (?, 'confirm', 'en', 'Booked {date}')").run(B);
+  await q("INSERT INTO sms_log (shop_id, phone, kind, body, status) VALUES (?, '9800000000', 'confirm', 'Booked', 'test')").run(B);
 });
 after(async () => { await stop(app); await dropDbs(); });
 

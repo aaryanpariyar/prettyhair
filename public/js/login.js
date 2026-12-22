@@ -8,7 +8,7 @@ const params = new URLSearchParams(location.search);
 const next = (() => { const n = params.get('next') || ''; return /^\/(?!\/)[\w\-/#?=&.]*$/.test(n) && !n.startsWith('/admin') ? n : '/app'; })();
 
 function show(up) {
-  $('#fIn').hidden = up; $('#fUp').hidden = !up;
+  $('#fIn').hidden = up; $('#fUp').hidden = !up; $('#fPhone').hidden = true;
   $('#tabIn').setAttribute('aria-selected', !up); $('#tabUp').setAttribute('aria-selected', up);
   $('.seg').classList.toggle('right', up);
   history.replaceState(null, '', (up ? '/register' : '/login') + location.search);
@@ -47,6 +47,33 @@ async function submit(form, url, check) {
     btn.disabled = false; btn.textContent = form.id === 'fIn' ? 'Sign in' : 'Create account';
   }
 }
+// Phone sign-in: number, then the texted code (and a name the first time).
+const fp = $('#fPhone');
+const phoneMode = (on) => { fp.hidden = !on; $('#fIn').hidden = on; (on ? fp : $('#fIn')).querySelector('input').focus(); };
+$('#toPhone').addEventListener('click', () => phoneMode(true));
+$('#toEmail').addEventListener('click', () => phoneMode(false));
+fp.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const err = fp.querySelector('.err'), btn = fp.querySelector('button.go'), d = formData(fp);
+  err.textContent = '';
+  btn.disabled = true;
+  try {
+    if ($('#codeRow').hidden) {
+      await api('POST', '/api/auth/otp', { phone: d.phone });
+      $('#codeRow').hidden = false; fp.elements.code.focus(); btn.textContent = 'Sign in';
+      return;
+    }
+    const r = await api('POST', '/api/auth/otp/verify', { phone: d.phone, code: d.code, ...(d.name ? { name: d.name } : {}), ...(ref ? { ref } : {}) });
+    if (r.needName) { $('#nameRow').hidden = false; fp.elements.name.focus(); btn.textContent = 'Create my account'; return; }
+    btn.textContent = 'Done ✓';
+    document.body.classList.add('leaving');
+    setTimeout(() => location.assign(next), 350);
+  } catch (x) {
+    err.textContent = x.message;
+    fp.classList.remove('shake'); void fp.offsetWidth; fp.classList.add('shake');
+  } finally { btn.disabled = false; }
+});
+
 $('#fIn').addEventListener('submit', (e) => { e.preventDefault(); submit(e.target, '/api/auth/login', (d) => (!d.email || !d.password ? 'Enter your email and password.' : '')); });
 $('#fUp').addEventListener('submit', (e) => {
   e.preventDefault();
@@ -69,6 +96,7 @@ if (ref) {
   n.textContent = '🎁 A friend invited you. You both get bonus points after your first cut.';
 }
 if (location.pathname === '/register' || ref) show(true);
+if (params.get('phone') === '1') phoneMode(true);
 setupInstall();
 boot();
 floatField($('#art .fx'), { count: 18, alpha: 0.5 });

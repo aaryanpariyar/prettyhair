@@ -361,3 +361,11 @@ details.card[open] > summary { margin-bottom: 12px; }
 .meter.cost i { background: var(--red); }
 .goal .meter.big { height: 12px; }
 .tbl td.pl .meter:first-child i, .goal .meter i { background: var(--teal); }
+
+/* customer booking: categories, several services, guest details, manage page */
+.cat-h { margin: 14px 0 6px; }
+.svc-opt .radio.check { border-radius: 6px; }
+.guest-box { margin-top: 14px; }
+.guest-box h3 { margin: 0; }
+.manage { max-width: 560px; }
+#fTexts textarea, #fSms textarea { width: 100%; resize: vertical; font: inherit; }

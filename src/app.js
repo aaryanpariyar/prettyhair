@@ -170,6 +170,15 @@ export async function createApp(config = loadConfig()) {
 
     if (!pathname.startsWith('/api/')) {
       if (serveStatic(req, res, config.publicDir, pathname)) return;
+      // Short links: a business's booking page (/its-name) and the link in a customer's texts (/m/<token>).
+      if (req.method === 'GET' && !onAdminHost) {
+        const m = /^\/m\/([\w-]{16,40})$/.exec(pathname);
+        if (m) { res.writeHead(302, { Location: `/app#manage?t=${m[1]}`, 'Cache-Control': 'no-store' }); return res.end(); }
+        const slug = /^\/([a-z0-9][a-z0-9-]{1,39})\/?$/.exec(pathname)?.[1];
+        if (slug && await db.prepare('SELECT 1 FROM shops WHERE slug = ? AND active = 1').get(slug)) {
+          res.writeHead(302, { Location: `/app?shop=${slug}#book`, 'Cache-Control': 'no-store' }); return res.end();
+        }
+      }
       return notFound(res, pathname);
     }
 

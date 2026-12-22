@@ -122,6 +122,22 @@ The owner's **Money** tab (and managers given "money reports"). Migration 004 ad
 
 With 50,000 bookings on one shop, every Money screen answered in under 1 s on a laptop.
 
+## Customer booking page and text messages (SMS)
+
+- Each business has a public page at `/<slug>` (for example `/iris-salon`). Anyone can book there with just a name and mobile number. They pick up to three services, a person or "Anyone available", a day and a live time. Two people can't take the same time: the database refuses the second one.
+- Every booking gets a private link `/m/<code>`. It is sent by text, and the customer uses it to move or cancel the visit within the business's cancel window. No account is needed.
+- Customers can sign in with a texted 6-digit code (Login, then "Get a code by text"). The code works for 10 minutes and 5 tries. Sending is limited to once every 30 s, 3 per 15 minutes and 10 per day per number. Signing in this way picks up the bookings the shop already made under that number.
+- Customers choose their language (English or नेपाली), birthday and whether to get reminder, thank-you and birthday texts. They can also download their data or delete their account.
+- Texts are sent automatically:
+  - when a visit is booked, moved or cancelled (online or at the desk);
+  - a reminder N hours before (the setting is under How you work);
+  - a thank-you with the review link a few hours after checkout;
+  - a birthday wish.
+
+  Owners get a push for new bookings and cancellations, plus a summary of the day after closing.
+- Owners edit the wording, review link and on/off switch under Shop → Text messages. There they also see use this month against their plan and can send a test. Platform admin has a Texts page with the standard wording for all businesses and each client's use per month, flagged when over the plan; texts are not blocked.
+- Sending: set `SPARROW_TOKEN` and `SMS_FROM` (the Sparrow sender id). Set `PUBLIC_ORIGIN` too, so links in texts point at the public address. Without a token, texts are only recorded. In development (not production) they are also printed to the server log, so sign-in codes can be used.
+
 ## Install on phones (iOS and Android)
 
 The site is an installable web app (PWA), so no app store is needed. Visitors tap **Get the app** on the website, the login page or the app header.

@@ -37,6 +37,9 @@ setInterval(bill, 60 * 60_000).unref();
 const money = () => app.moneyJobs().catch((e) => console.error('Money jobs', e));
 setTimeout(money, 20_000).unref();
 setInterval(money, 60 * 60_000).unref();
+// Reminders, thank-yous, birthday texts and the owner's day summary. Each goes once, so the interval only sets how late it can be.
+const texts = () => app.textJobs().catch((e) => console.error('Text jobs', e));
+setInterval(texts, 60_000).unref();
 
 app.server.listen(config.port, config.host, () => {
   console.log(`Iris Salon running on http://${config.host}:${config.port} (${config.production ? 'production' : 'development'})`);

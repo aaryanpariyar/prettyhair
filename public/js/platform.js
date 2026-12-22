@@ -385,6 +385,31 @@ export function platformViews({ VIEWS, paint, handle, go, pickShop, reloadShops 
     });
   };
 
+  // ---------- text messages: usage per client and the standard wording ----------
+  const SMS_KIND = { otp: 'Sign-in code', confirm: 'Booking made', reminder: 'Reminder', moved: 'Booking moved', cancelled: 'Booking cancelled', thanks: 'Thank you', birthday: 'Birthday wish' };
+  let smsMonth = '';
+  VIEWS.sms = async () => {
+    const r = await api('GET', `/api/admin/sms${smsMonth ? `?month=${smsMonth}` : ''}`);
+    smsMonth = r.month;
+    paint(`<div class="h-row"><div><h1>Text messages</h1><p class="mute">${r.provider === 'test' ? 'Test mode: set SPARROW_TOKEN (and SMS_FROM) to send for real. Until then texts are only recorded.' : `Sending through Sparrow SMS as ${esc(r.sender)}.`}</p></div>
+      <input class="input" type="month" id="smsMonth" value="${esc(r.month)}"></div>
+      <h2>Use per client, ${esc(r.month)}</h2>
+      ${table(['Client', 'Texts', 'SMS parts', 'In plan', ''], r.clients.map((c) => `<tr><td><strong>${esc(c.name)}</strong>${c.on ? '' : ' <span class="tag">Texts off</span>'}</td><td class="num">${c.texts}</td><td class="num">${c.parts}</td>
+        <td class="num">${c.included ?? '–'}</td><td>${c.over ? '<span class="tag warn">Over the plan</span>' : ''}</td></tr>`), 'No clients yet.')}
+      <h2 class="section">Standard wording</h2>
+      <p class="mute small">Used by every business that has not written its own. Fields: {name} {business} {service} {staff} {date} {time} {ref} {link} {review} {phone}; the sign-in text needs {code}.</p>
+      <form class="stack" id="fSms">${r.templates.map((x) => `<label class="field">${esc(SMS_KIND[x.kind])} · ${x.lang === 'ne' ? 'नेपाली' : 'English'}${x.own ? ' <span class="tag teal">Changed</span>' : ''}
+        <textarea rows="2" maxlength="480" data-kind="${x.kind}" data-lang="${x.lang}">${esc(x.body)}</textarea></label>`).join('')}
+        <p class="err" role="alert"></p><button class="btn go">Save wording</button></form>`);
+    $('#smsMonth').addEventListener('change', (e) => { smsMonth = e.target.value; VIEWS.sms().catch(handle); });
+    const fm = $('#fSms');
+    fm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const templates = [...fm.querySelectorAll('textarea')].map((t) => ({ kind: t.dataset.kind, lang: t.dataset.lang, body: t.value.trim() }));
+      busy(fm.querySelector('button.go'), async () => { await api('PUT', '/api/admin/sms', { templates }); toast('Saved.'); await VIEWS.sms(); }).catch(errOf(fm));
+    });
+  };
+
   function presetDialog(x) {
     openDialog(`<form class="stack" id="fPreset"><h2>${esc(x.name)}</h2>
       <label class="field">Name<input name="name" required maxlength="60" value="${esc(x.name)}"></label>

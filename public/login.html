@@ -46,6 +46,17 @@
         </label>
         <p class="err" role="alert"></p>
         <button class="btn go" data-magnetic>Sign in</button>
+        <button type="button" class="btn ghost" id="toPhone">Customer? Get a code by text instead</button>
+      </form>
+      <form id="fPhone" class="stack" hidden novalidate>
+        <h2>Sign in with your phone</h2>
+        <p class="mute small">We text you a 6-digit code. No password needed.</p>
+        <label class="field">Mobile number<input name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="98XXXXXXXX" maxlength="16" required></label>
+        <label class="field" id="codeRow" hidden>Code from the text<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label>
+        <label class="field" id="nameRow" hidden>Your name <span class="hint">new here: what should we call you?</span><input name="name" autocomplete="name" maxlength="60"></label>
+        <p class="err" role="alert"></p>
+        <button class="btn go" data-magnetic>Text me a code</button>
+        <button type="button" class="btn ghost" id="toEmail">Use email and password</button>
       </form>
       <form id="fUp" class="stack" hidden novalidate>
         <h2>Get your card</h2>

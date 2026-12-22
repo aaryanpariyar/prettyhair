@@ -127,12 +127,17 @@ export async function createNotifier({ db, config, shopOf, shopIds }) {
   const once = async (key) => (await q('INSERT INTO notify_log (key) VALUES (?) ON CONFLICT DO NOTHING').run(key)).changes > 0;
 
   // ---------- events from bookings ----------
-  async function bookingEvent(kind, b, { by } = {}) {
+  async function bookingEvent(kind, b, { by, from } = {}) {
     const c = await q('SELECT name, phone FROM users WHERE id = ?').get(b.customer_id) || {};
     const barber = (await q('SELECT name FROM barbers WHERE id = ?').get(b.barber_id))?.name || 'your barber';
     const when = `${niceDay(b.date)}, ${hm(b.start_min)}`;
     if (kind === 'created') {
       for (const id of new Set(await staffFor(b.barber_id))) await notify(id, { title: `New booking: ${when}`, body: `${c.name} (${c.phone}) booked ${b.service} with ${barber}.${b.note ? ` Note: “${b.note}”` : ''}`, url: '/app#desk', shopId: b.shop_id });
+    }
+    if (kind === 'moved') {
+      for (const id of new Set([...await staffFor(b.barber_id), ...(from && from.barber_id !== b.barber_id ? await staffFor(from.barber_id) : [])])) {
+        await notify(id, { title: `Moved: now ${when}`, body: `${c.name} moved their ${b.service}${from ? ` from ${niceDay(from.date)}, ${hm(from.start_min)}` : ''}. With ${barber}.`, url: '/app#desk', shopId: b.shop_id });
+      }
     }
     if (kind === 'cancelled') {
       for (const id of new Set(await staffFor(b.barber_id))) if (id !== by) await notify(id, { title: `Cancelled: ${when}`, body: `${c.name}'s ${b.service} with ${barber} was cancelled. The time is free again.`, url: '/app#desk', shopId: b.shop_id });
