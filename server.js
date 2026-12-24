@@ -42,7 +42,7 @@ const texts = () => app.textJobs().catch((e) => console.error('Text jobs', e));
 setInterval(texts, 60_000).unref();
 
 app.server.listen(config.port, config.host, () => {
-  console.log(`Iris Salon running on http://${config.host}:${config.port} (${config.production ? 'production' : 'development'})`);
+  console.log(`Pretty Hair Unisex Salon running on http://${config.host}:${config.port} (${config.production ? 'production' : 'development'})`);
   if (config.production && !config.secure) console.warn('WARNING: cookies are not marked Secure. Serve over HTTPS and set COOKIE_SECURE=1.');
   if (config.production && !config.origin) console.warn('WARNING: PUBLIC_ORIGIN is not set. Set it to your https address.');
 });

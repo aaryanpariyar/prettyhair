@@ -36,7 +36,7 @@ const draw = {
 };
 const KINDS = Object.keys(draw);
 
-export function floatField(canvas, { count = 26, colors = ['#f4ead8', '#4fc3cf', '#e2382f'], alpha = 0.55, size = [0.8, 1.7] } = {}) {
+export function floatField(canvas, { count = 26, colors = ['#ffe9bd', '#ffc85c', '#ff653f'], alpha = 0.55, size = [0.8, 1.7] } = {}) {
   const g = canvas.getContext('2d');
   let W = 0, H = 0, dpr = 1, items = [], running = true;
   const ptr = { x: -9999, y: -9999, px: 0, py: 0, active: false };

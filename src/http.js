@@ -12,6 +12,7 @@ export function securityHeaders(res, { secure }) {
     "font-src 'self' https://fonts.gstatic.com",
     "img-src 'self' data:",
     "connect-src 'self'",
+    'frame-src https://maps.google.com https://www.google.com', // the map in "Visit us"
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",
@@ -37,15 +38,15 @@ export function sendJson(res, status, data) {
   res.end(body);
 }
 
-export function readJson(req) {
+export function readJson(req, max = MAX_BODY) {
   return new Promise((resolve, reject) => {
     const type = String(req.headers['content-type'] || '');
     const len = Number(req.headers['content-length'] || 0);
-    if (len > MAX_BODY) { req.resume(); return reject(new HttpError(413, 'Request is too large.')); }
+    if (len > max) { req.resume(); return reject(new HttpError(413, 'Request is too large.')); }
     let size = 0; const chunks = [];
     req.on('data', (c) => {
       size += c.length;
-      if (size > MAX_BODY) { reject(new HttpError(413, 'Request is too large.')); req.destroy(); return; }
+      if (size > max) { reject(new HttpError(413, 'Request is too large.')); req.destroy(); return; }
       chunks.push(c);
     });
     req.on('end', () => {

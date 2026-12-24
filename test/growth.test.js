@@ -74,20 +74,20 @@ test('promo codes: validated, once per customer, capped, and only for first visi
   const a = client(); await a.register('codeA@g.local');
   const q = await a.call('GET', `/api/promos/quote?service=1&date=${tomorrow()}&start=600&code=nope`);
   assert.equal(q.data.codeError, 'That code is not valid.');
-  assert.equal((await a.call('POST', '/api/bookings', { barberId: 3, serviceId: 1, date: tomorrow(), start: 600, promoCode: 'nope' })).status, 400);
-  const ok = await a.call('POST', '/api/bookings', { barberId: 3, serviceId: 1, date: tomorrow(), start: 600, promoCode: 'Flyer50' });
+  assert.equal((await a.call('POST', '/api/bookings', { barberId: 2, serviceId: 1, date: tomorrow(), start: 600, promoCode: 'nope' })).status, 400);
+  const ok = await a.call('POST', '/api/bookings', { barberId: 2, serviceId: 1, date: tomorrow(), start: 600, promoCode: 'Flyer50' });
   assert.equal(ok.status, 200);
   assert.equal(ok.data.booking.price, 45000);
   assert.match(ok.data.booking.promo, /FLYER50/);
-  assert.equal((await a.call('POST', '/api/bookings', { barberId: 3, serviceId: 1, date: tomorrow(), start: 660, promoCode: 'FLYER50' })).status, 400, 'once per customer');
-  assert.equal((await a.call('POST', '/api/bookings', { barberId: 3, serviceId: 1, date: tomorrow(), start: 660, promoCode: 'HELLO' })).status, 400, 'not a first visit any more');
+  assert.equal((await a.call('POST', '/api/bookings', { barberId: 2, serviceId: 1, date: tomorrow(), start: 660, promoCode: 'FLYER50' })).status, 400, 'once per customer');
+  assert.equal((await a.call('POST', '/api/bookings', { barberId: 2, serviceId: 1, date: tomorrow(), start: 660, promoCode: 'HELLO' })).status, 400, 'not a first visit any more');
 
   const b = client(); await b.register('codeB@g.local');
-  assert.equal((await b.call('POST', '/api/bookings', { barberId: 3, serviceId: 1, date: tomorrow(), start: 720, promoCode: 'FLYER50' })).status, 200);
+  assert.equal((await b.call('POST', '/api/bookings', { barberId: 2, serviceId: 1, date: tomorrow(), start: 780, promoCode: 'FLYER50' })).status, 200);
   const c = client(); await c.register('codeC@g.local');
   const full = await c.call('GET', `/api/promos/quote?service=1&date=${tomorrow()}&start=750&code=FLYER50`);
   assert.equal(full.data.codeError, 'That code has been fully used.');
-  const hello = await c.call('POST', '/api/bookings', { barberId: 3, serviceId: 1, date: tomorrow(), start: 750, promoCode: 'HELLO' });
+  const hello = await c.call('POST', '/api/bookings', { barberId: 2, serviceId: 1, date: tomorrow(), start: 750, promoCode: 'HELLO' });
   assert.equal(hello.data.booking.price, 25000, 'first-visit code works for a new customer');
 });
 

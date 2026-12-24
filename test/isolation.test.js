@@ -47,6 +47,7 @@ before(async () => {
   await q('UPDATE services SET category_id = ? WHERE id = ?').run(cat, svc);
   await q('INSERT INTO service_staff (service_id, barber_id, shop_id) VALUES (?, ?, ?)').run(svc, barber, B);
   const prod = await id("INSERT INTO products (shop_id, name, price, stock) VALUES (?, 'Wax', 50000, 4)", B);
+  await q("INSERT INTO product_photos (product_id, shop_id, jpeg) VALUES (?, ?, '\\xffd8ff')").run(prod, B);
   await q("INSERT INTO customers (shop_id, user_id, name) VALUES (?, ?, 'C')").run(B, cust);
   const sale = await id('INSERT INTO sales (shop_id, booking_id, customer_id, subtotal, total) VALUES (?, ?, ?, 50000, 50000)', B, bk, cust);
   await q("INSERT INTO sale_items (sale_id, shop_id, kind, product_id, name, qty, unit, amount) VALUES (?, ?, 'product', ?, 'Wax', 1, 50000, 50000)").run(sale, B, prod);

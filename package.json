@@ -1,7 +1,7 @@
 {
   "name": "iris-salon",
   "version": "1.0.0",
-  "description": "BookFlow: booking app, staff desk and admin panel for appointment businesses (first tenant: Iris Salon)",
+  "description": "BookFlow: booking app, staff desk and admin panel for appointment businesses (first tenant: Pretty Hair Unisex Salon)",
   "private": true,
   "type": "module",
   "main": "server.js",

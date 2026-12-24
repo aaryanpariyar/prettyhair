@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import zlib from 'node:zlib';
 
-const BG = [7, 21, 24], CREAM = [244, 234, 216], RED = [226, 56, 47], WHITE = [255, 255, 255], BLUE = [29, 79, 163];
+const BG = [22, 17, 94], CREAM = [255, 233, 189], RED = [255, 101, 63], WHITE = [255, 255, 255], BLUE = [55, 48, 170];
 
 const CRC = new Int32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c; });
 const crc32 = (buf) => { let c = -1; for (const b of buf) c = CRC[(c ^ b) & 255] ^ (c >>> 8); return (c ^ -1) >>> 0; };

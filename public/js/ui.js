@@ -61,6 +61,9 @@ export function downloadCsv(name, head, rows) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 export const when = (iso) => { try { return new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); } catch { return iso; } };
+// "★★★★☆"; the words are for screen readers.
+export const stars = (n) => `<span class="stars" role="img" aria-label="${n} out of 5 stars">${'★'.repeat(Math.round(n))}${'☆'.repeat(5 - Math.round(n))}</span>`;
+export const priceOr = (p, cur) => (p ? money(p, cur) : 'Ask at the counter');
 export const initials = (n) => String(n || '?').split(/\s+/).map((x) => x[0]).join('').slice(0, 2).toUpperCase();
 
 // ---------- toast ----------
@@ -194,7 +197,7 @@ export function burst(x, y, n = 70) {
   Object.assign(c.style, { position: 'fixed', inset: '0', width: '100vw', height: '100vh', pointerEvents: 'none', zIndex: 150 });
   document.body.append(c);
   const g = c.getContext('2d'); g.scale(devicePixelRatio, devicePixelRatio);
-  const cols = ['#e2382f', '#ffffff', '#1d4fa3', '#4fc3cf', '#f4ead8', '#e8b65a'];
+  const cols = ['#ff653f', '#ffffff', '#3730aa', '#ffc85c', '#ffe9bd', '#ffc85c'];
   const ps = Array.from({ length: n }, () => {
     const a = Math.random() * Math.PI * 2, v = 4 + Math.random() * 9;
     return { x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 6, r: Math.random() * 6, vr: (Math.random() - 0.5) * 0.4, w: 2 + Math.random() * 3, h: 8 + Math.random() * 14, c: cols[(Math.random() * cols.length) | 0], life: 1 };
@@ -220,5 +223,5 @@ export function comb(p) {
   const n = 26, on = Math.round(n * Math.min(1, Math.max(0, p)));
   let t = '';
   for (let i = 0; i < n; i++) t += `<rect class="tooth${i < on ? ' on' : ''}" x="${14 + i * 14.6}" y="20" width="${i < 13 ? 8 : 6.5}" height="58" rx="3.5"/>`;
-  return `<svg class="comb" viewBox="0 0 400 82" aria-hidden="true">${t}<path d="M8 26V16Q8 4 24 3Q200 -2 376 3Q392 4 392 16V26Z" fill="#f4ead8"/><circle cx="376" cy="14" r="4" fill="#0b2026"/></svg>`;
+  return `<svg class="comb" viewBox="0 0 400 82" aria-hidden="true">${t}<path d="M8 26V16Q8 4 24 3Q200 -2 376 3Q392 4 392 16V26Z" fill="#ffe9bd"/><circle cx="376" cy="14" r="4" fill="#16115e"/></svg>`;
 }

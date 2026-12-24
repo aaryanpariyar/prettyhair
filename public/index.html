@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Iris Salon · Barbershop in Kathmandu</title>
-<meta name="description" content="Iris Salon barbershop. Haircuts, fades, beard trims and hot towel shaves in Kathmandu. Book a chair online and earn loyalty points on every visit.">
-<meta name="theme-color" content="#071518">
-<meta property="og:title" content="Iris Salon · Barbershop">
+<title>Pretty Hair Unisex Salon · Kathmandu</title>
+<meta name="description" content="Pretty Hair Unisex Salon. Haircuts, fades, beard trims and hot towel shaves in Kathmandu. Book a chair online and earn loyalty points on every visit.">
+<meta name="theme-color" content="#16115e">
+<meta property="og:title" content="Pretty Hair Unisex Salon">
 <meta property="og:description" content="Book your barber online and earn points on every visit.">
 <meta property="og:type" content="website">
 <link rel="icon" href="/img/icon.svg" type="image/svg+xml">
@@ -15,7 +15,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Iris Salon">
+<meta name="apple-mobile-web-app-title" content="Pretty Hair Unisex Salon">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Barlow:wght@400;500;600;700&display=swap">
@@ -29,9 +29,9 @@
 
 <header class="nav" id="nav">
   <div class="wrap nav-in">
-    <a class="brand" href="/" aria-label="Iris Salon home"><span class="mini-pole" aria-hidden="true"></span><span data-shop-name>Iris Salon</span></a>
+    <a class="brand" href="/" aria-label="Pretty Hair Unisex Salon home"><span class="mini-pole" aria-hidden="true"></span><span data-shop-name>Pretty Hair Unisex Salon</span></a>
     <nav class="links" aria-label="Sections">
-      <a href="#services">Services</a><a href="#barbers">Barbers</a><a href="#rewards">Rewards</a><a href="#offers">Offers</a><a href="#get-app">App</a><a href="#visit">Visit</a>
+      <a href="#services">Services</a><a href="#barbers">Barbers</a><a href="#products">Products</a><a href="#rewards">Rewards</a><a href="#offers">Offers</a><a href="#get-app">App</a><a href="#visit">Visit</a>
     </nav>
     <div class="row nav-cta">
       <button class="btn ghost sm nav-app" data-install hidden>Get the app</button>
@@ -47,8 +47,8 @@
   <div class="glow" aria-hidden="true"></div>
   <div class="wrap hero-grid">
     <div class="hero-copy">
-      <p class="eyebrow reveal">Barbershop · <span data-shop-city>Kathmandu</span></p>
-      <h1 class="title" id="title" aria-label="Iris Salon"><span class="line" aria-hidden="true">IRIS</span><span class="line red" aria-hidden="true">SALON</span></h1>
+      <p class="eyebrow reveal">Unisex salon · <span data-shop-city>Kathmandu</span></p>
+      <h1 class="title" id="title" aria-label="Pretty Hair Unisex Salon"><span class="line" aria-hidden="true">PRETTY HAIR</span><span class="line red" aria-hidden="true">UNISEX SALON</span></h1>
       <p class="lede reveal" data-tagline>Sharp cuts. Clean fades. Proper shaves.</p>
       <div class="row hero-cta reveal">
         <a class="btn go" href="/app#book" data-magnetic>Book a chair</a>
@@ -84,6 +84,21 @@
   </div>
 </section>
 
+<section class="sec" id="products" hidden>
+  <div class="wrap">
+    <div class="sec-head reveal"><p class="eyebrow">Take it home</p><h2>Products</h2><p class="mute">For sale at the counter on your next visit.</p></div>
+    <div class="prod-grid" id="prodGrid"></div>
+  </div>
+</section>
+
+<section class="sec alt" id="reviews" hidden>
+  <div class="wrap">
+    <div class="sec-head reveal"><p class="eyebrow">Google reviews</p><h2>What clients say</h2><p class="mute" id="revScore"></p></div>
+    <div class="rev-track" id="revTrack" tabindex="0" role="region" aria-label="Google reviews" hidden></div>
+    <p class="row rev-foot"><a class="btn ghost" id="revAll" target="_blank" rel="noopener">Read our reviews on Google</a><a class="btn ghost" id="revWrite" target="_blank" rel="noopener">Write a review</a></p>
+  </div>
+</section>
+
 <section class="sec" id="rewards">
   <div class="wrap rewards-grid">
     <div class="reveal">
@@ -98,7 +113,7 @@
     </div>
     <div class="pass-wrap reveal">
       <div class="pass tilt" id="pass">
-        <div class="row"><span class="grow pass-name">Your card</span><span class="tiny pass-shop" data-shop-name>Iris Salon</span></div>
+        <div class="row"><span class="grow pass-name">Your card</span><span class="tiny pass-shop" data-shop-name>Pretty Hair Unisex Salon</span></div>
         <div><b class="pts num" id="pts">0</b> <span>points</span></div>
         <div id="combBox"></div>
         <p class="small" id="nextOut">&nbsp;</p>
@@ -133,7 +148,7 @@
     <div class="reveal">
       <p class="eyebrow">On your phone</p>
       <h2>Get the app</h2>
-      <p class="mute lead2">Put Iris Salon on your home screen. It opens full screen like any other app, keeps you signed in, and needs no app store.</p>
+      <p class="mute lead2">Put Pretty Hair Unisex Salon on your home screen. It opens full screen like any other app, keeps you signed in, and needs no app store.</p>
       <div class="row"><button class="btn go" data-install data-magnetic>Install the app</button><span class="mute small" id="installedNote" hidden>You're already using the app.</span></div>
       <div class="platforms">
         <div class="step-card"><h3>iPhone and iPad</h3><ol><li>Open this site in <b>Safari</b></li><li>Tap <b>Share</b></li><li>Tap <b>Add to Home Screen</b></li></ol></div>
@@ -145,14 +160,14 @@
         <div class="notch"></div>
         <div class="screen">
           <div class="pole-strip"></div>
-          <div class="ph-head"><span class="mini-pole"></span><b>IRIS SALON</b></div>
+          <div class="ph-head"><span class="mini-pole"></span><b>PRETTY HAIR</b></div>
           <p class="ph-h">Book a chair</p>
           <div class="ph-days"><i class="on">17</i><i>18</i><i>19</i><i>20</i></div>
           <div class="ph-times"><i>09:00</i><i class="tk">09:30</i><i>10:00</i><i class="pk">10:30</i><i class="tk">11:00</i><i>11:30</i></div>
-          <div class="ph-bar"><span>Haircut with Rajan</span><b>Book it</b></div>
+          <div class="ph-bar"><span>Haircut with Raju</span><b>Book it</b></div>
         </div>
       </div>
-      <div class="home-icon"><img src="/img/icon-192.png" alt="" width="64" height="64"><span>Iris Salon</span></div>
+      <div class="home-icon"><img src="/img/icon-192.png" alt="" width="64" height="64"><span>Pretty Hair</span></div>
     </div>
   </div>
 </section>
@@ -161,21 +176,23 @@
   <div class="wrap visit-grid">
     <div class="reveal">
       <p class="eyebrow">Visit us</p>
-      <h2 data-shop-name>Iris Salon</h2>
+      <h2 data-shop-name>Pretty Hair Unisex Salon</h2>
       <p class="addr" id="addr">Kathmandu, Nepal</p>
       <p id="contact" class="row"></p>
+      <p><a id="directions" target="_blank" rel="noopener">Get directions</a></p>
       <p class="open-now" id="openNow"></p>
       <div class="row cta2"><a class="btn go" href="/app#book" data-magnetic>Book online</a><a class="btn ghost" href="/register">Create an account</a></div>
     </div>
     <div class="card hours reveal"><h3>Opening hours</h3><ul id="hours"></ul></div>
   </div>
+  <div class="wrap"><iframe class="map" id="map" title="Map showing the salon" loading="lazy" hidden></iframe></div>
 </section>
 </main>
 
 <footer class="foot">
   <div class="pole-strip" aria-hidden="true"></div>
   <div class="wrap foot-in">
-    <p><b data-shop-name>Iris Salon</b> · <span class="mute">All times in shop time</span></p>
+    <p><b data-shop-name>Pretty Hair Unisex Salon</b> · <span class="mute">All times in shop time</span></p>
     <p class="row small"><a href="/login">Customer and staff sign in</a><a href="/register">Create account</a><a href="/privacy.html">Privacy</a></p>
   </div>
 </footer>

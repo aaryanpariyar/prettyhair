@@ -135,13 +135,13 @@ test('customers cannot see or cancel other people\'s bookings or staff screens',
 test('barbers only touch their own chair', async () => {
   const c = client(); await c.register('barb-c@t.local');
   const mine = await c.call('POST', '/api/bookings', { barberId: 1, serviceId: 1, date: tomorrow(), start: 900 });
-  const other = await c.call('POST', '/api/bookings', { barberId: 3, serviceId: 1, date: tomorrow(), start: 900 });
+  const other = await c.call('POST', '/api/bookings', { barberId: 2, serviceId: 1, date: tomorrow(), start: 900 });
   const barber = client(); await barber.login('barber@t.local');
   const day = await barber.call('GET', `/api/staff/day?date=${tomorrow()}`);
   assert.equal(day.status, 200);
   assert.ok(day.data.bookings.every((b) => b.barberId === 1));
   assert.equal((await barber.call('POST', `/api/bookings/${other.data.booking.id}/cancel`)).status, 403);
-  assert.equal((await barber.call('POST', '/api/blocks', { barberId: 3, date: tomorrow(), start: 960 })).status, 403);
+  assert.equal((await barber.call('POST', '/api/blocks', { barberId: 2, date: tomorrow(), start: 960 })).status, 403);
   assert.equal((await barber.call('POST', `/api/bookings/${mine.data.booking.id}/status`, { status: 'completed' })).status, 409, 'cannot close a future booking');
 });
 

@@ -12,7 +12,7 @@ export const APP_ROLE = 'bookflow_app';
 export const SHOP_TABLES = ['barbers', 'services', 'rewards', 'promos', 'bookings', 'blocks', 'busy', 'redemptions', 'points',
   'gift_cards', 'gift_moves', 'waitlist', 'events', 'qr_links', 'payments', 'subscriptions', 'invoices', 'invoice_lines', 'platform_payments',
   'service_categories', 'service_staff', 'products', 'customers', 'sales', 'sale_items', 'stock_moves',
-  'recurring_expenses', 'expenses', 'commission_rules', 'cash_closings', 'goals', 'sms_templates', 'sms_log'];
+  'recurring_expenses', 'expenses', 'commission_rules', 'cash_closings', 'goals', 'sms_templates', 'sms_log', 'product_photos'];
 // Shops that come from before plans existed (the SQLite copy, the demo seed) keep every feature and are not invoiced
 // until the admin sets their billing start. Their hours have been in use, so they count as set.
 export const ADOPT_SHOPS = `UPDATE shops SET hours_set = true;
@@ -35,7 +35,7 @@ const PARSERS = {
 const types = { getTypeParser: (oid, format) => PARSERS[oid] || pg.types.getTypeParser(oid, format) };
 
 // Tables without an integer id column. INSERTs into any other table return the new id, like SQLite's lastInsertRowid.
-const NO_ID = new Set(['sessions', 'kv', 'notify_log', 'schema_migrations', 'subscriptions', 'platform', 'service_staff', 'presets', 'sms_templates']);
+const NO_ID = new Set(['sessions', 'kv', 'notify_log', 'schema_migrations', 'subscriptions', 'platform', 'service_staff', 'presets', 'sms_templates', 'product_photos']);
 const cache = new Map();
 // SQLite-style ? placeholders become $1, $2... (never inside quoted strings).
 function toPg(sql) {
@@ -183,17 +183,18 @@ export function slugify(s) {
   return String(s || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
 }
 
-// The shop, menu and rewards from the original Iris Salon app, on an empty database. No people's accounts are seeded.
+// The first shop, its menu, products and rewards, on an empty database. No people's accounts are seeded.
 async function seedShop(db) {
   if (await db.prepare('SELECT 1 FROM shops').get()) return;
   await db.tx(async () => {
-    await db.prepare(`INSERT INTO shops (id, slug, name, tagline, address, open_min, close_min, tz, currency)
-      VALUES (1, 'iris-salon', 'Iris Salon', 'Sharp cuts. Clean fades. Proper shaves.', 'Kathmandu, Nepal', 540, 1140, 'Asia/Kathmandu', 'Rs')`).run();
+    await db.prepare(`INSERT INTO shops (id, slug, name, tagline, address, google_place_id, open_min, close_min, tz, currency)
+      VALUES (1, 'iris-salon', 'Pretty Hair Unisex Salon', 'Sharp cuts. Clean fades. Proper shaves.', 'Chakrapath, Kathmandu 44600', 'ChIJDyPKHR4Z6zkRysEOFjLm6IE', 540, 1140, 'Asia/Kathmandu', 'Rs')`).run();
     await db.exec("SELECT setval(pg_get_serial_sequence('shops', 'id'), 1)");
-    const b = db.prepare('INSERT INTO barbers (name, bio, sort, shop_id) VALUES (?, ?, ?, 1)');
-    await b.run('Rajan', 'Head barber. Skin fades and classic scissor cuts.', 1);
-    await b.run('Suman', 'Beard sculpting and hot-towel shaves.', 2);
-    await b.run('Bikash', 'Textured crops, kids cuts and modern styles.', 3);
+    const b = db.prepare('INSERT INTO barbers (name, sort, shop_id) VALUES (?, ?, 1)');
+    await b.run('Raju Khan', 1);
+    await b.run('Binod Thakur', 2);
+    // Price 0 shows as "Ask at the counter" until the owner sets one.
+    await db.exec("INSERT INTO products (shop_id, name, price) VALUES (1, 'Shampoo', 0), (1, 'Hair mask', 0), (1, 'Hair serum', 0)");
     // Prices in paisa (Rs 500 = 50000).
     const s = db.prepare('INSERT INTO services (name, blurb, mins, price, points, sort, shop_id) VALUES (?, ?, ?, ?, ?, ?, 1)');
     await s.run('Haircut', 'Consultation, wash, cut and style.', 30, 50000, 40, 1);

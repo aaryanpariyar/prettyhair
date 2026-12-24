@@ -1,4 +1,5 @@
-import { $, $$, esc, api, setCsrf, setShop, currentShop, toast, fail, openDialog, closeDialog, confirmBox, formData, busy, boot, niceDate, addDays, money, when, plural, hm, initials, rupees, toPaisa } from './ui.js';
+import { $, $$, esc, api, setCsrf, setShop, currentShop, toast, fail, openDialog, closeDialog, confirmBox, formData, busy, boot, niceDate, addDays, money, when, plural, hm, initials, rupees, toPaisa, priceOr } from './ui.js';
+import { photoDialog, photoUrl } from './photo.js';
 import { floatField } from './fx.js';
 import { shopForm, readShopForm } from './shopform.js';
 import { growthView } from './growth.js';
@@ -338,6 +339,11 @@ VIEWS.menu = async () => {
     <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Reward</th><th>Points needed</th><th>Status</th><th></th></tr></thead><tbody>
     ${catalog.rewards.map((x) => `<tr><td><strong>${esc(x.name)}</strong></td><td class="num">${x.cost}</td><td>${hidden(x)}</td>
       <td><div class="acts"><button class="btn ghost sm" data-act="editItem" data-k="rewards" data-id="${x.id}">Edit</button></div></td></tr>`).join('') || '<tr><td colspan="4" class="mute center">No rewards yet.</td></tr>'}
+    </tbody></table></div>
+    <div class="h-row section"><h2>Products</h2></div><p class="small mute">The owner adds products and sets prices and stock in their Shop tab.</p>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Photo</th><th>Product</th><th>Price</th><th>Status</th><th></th></tr></thead><tbody>
+    ${catalog.products.map((x) => `<tr><td>${x.photo ? `<img class="thumb" src="${photoUrl('/api/admin', x)}" alt="">` : '<span class="small mute">None</span>'}</td><td><strong>${esc(x.name)}</strong></td><td class="num">${esc(priceOr(x.price, c))}</td><td>${hidden(x)}</td>
+      <td><div class="acts"><button class="btn ghost sm" data-act="photo" data-id="${x.id}">Change photo</button></div></td></tr>`).join('') || '<tr><td colspan="5" class="mute center">No products yet.</td></tr>'}
     </tbody></table></div>`);
 };
 function itemDialog(k, id) {
@@ -471,6 +477,7 @@ V().addEventListener('click', async (e) => {
       case 'unblock': t.disabled = true; await api('DELETE', `/api/admin/blocks/${id}`); toast('Time freed.'); await VIEWS.today(); break;
       case 'cust': await openCustomer(id); break;
       case 'grant': case 'reject': t.disabled = true; await api('POST', `/api/admin/redemptions/${id}/${t.dataset.act}`); toast(t.dataset.act === 'grant' ? 'Reward confirmed.' : 'Request declined.'); await VIEWS.requests(); break;
+      case 'photo': photoDialog({ product: catalog.products.find((x) => x.id === id), save: '/api/admin', view: '/api/admin', onDone: VIEWS.menu }); break;
       case 'editItem': itemDialog(t.dataset.k, id || null); break;
       case 'bcancel': if (await confirmBox('Cancel this booking?', 'Let the customer know.', 'Yes, cancel', true)) { await api('POST', `/api/admin/bookings/${id}/cancel`); toast('Cancelled.'); await VIEWS.bookings(); } break;
     }

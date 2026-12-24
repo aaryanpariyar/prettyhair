@@ -1,6 +1,6 @@
 import {
   $, $$, esc, api, setCsrf, setShop, toast, fail, openDialog, closeDialog, confirmBox, formData, busy, boot, tilt, magnetic,
-  burst, comb, reduced, hm, money, niceDate, addDays, plural, when, initials, rupees, toPaisa } from './ui.js';
+  burst, comb, reduced, hm, money, niceDate, addDays, plural, when, initials, rupees, toPaisa, priceOr } from './ui.js';
 import { shopForm, readShopForm } from './shopform.js';
 import { setupInstall } from './install.js';
 import { pushState, enablePush, disablePush, syncPush, forgetDevice } from './push.js';
@@ -152,12 +152,12 @@ VIEWS.book = async () => {
   const s = pub.shop;
   paint(`
     <div class="h-row"><div><p class="eyebrow">${isGuest() ? esc(s.name) : `Hi ${esc(me.name.split(' ')[0])}`}</p><h1>Book a visit</h1>
-      <p class="small mute">${[s.address && `<a href="https://maps.google.com/?q=${encodeURIComponent(s.address)}" target="_blank" rel="noopener">${esc(s.address)}</a>`, s.phone && `<a href="tel:${esc(s.phone)}">${esc(s.phone)}</a>`, `${hm(s.open)}–${hm(s.close)}${s.closedDays.length ? `, closed ${s.closedDays.map((d) => DOW[d]).join(', ')}` : ''}`].filter(Boolean).join(' · ')}</p></div></div>
+      <p class="small mute">${[s.address && `<a href="https://maps.google.com/?q=${encodeURIComponent(`${s.name}, ${s.address}`)}" target="_blank" rel="noopener">${esc(s.address)}</a>`, s.phone && `<a href="tel:${esc(s.phone)}">${esc(s.phone)}</a>`, `${hm(s.open)}–${hm(s.close)}${s.closedDays.length ? `, closed ${s.closedDays.map((d) => DOW[d]).join(', ')}` : ''}`].filter(Boolean).join(' · ')}</p></div></div>
     <div class="book">
       <div>
         <div class="step"><div class="step-h"><span class="step-n">1</span><h2>What</h2><span class="small mute">up to ${MAX_SVCS}</span></div>
           ${cats.map((c) => `${c.name ? `<p class="eyebrow cat-h">${esc(c.name)}</p>` : ''}<div class="svcs">${c.items.map((x) => `<button class="svc-opt" data-act="svc" data-id="${x.id}" aria-pressed="${pick.svcs.includes(x.id)}"><span class="radio check"></span><span class="nm">${esc(x.name)}<span>${x.mins} min${x.points ? ` · earns ${x.points} points` : ''}${x.blurb ? ` · ${esc(x.blurb)}` : ''}</span></span><span class="pr">${x.priceMax ? 'from ' : ''}${esc(money(x.price, cur()))}</span></button>`).join('')}</div>`).join('')}
-          ${pub.products?.length ? `<details class="small section"><summary>Also for sale at the counter</summary><div class="list">${pub.products.map((x) => `<div class="item"><span class="grow">${esc(x.name)}</span><span>${esc(money(x.price, cur()))}</span></div>`).join('')}</div></details>` : ''}</div>
+          ${pub.products?.length ? `<details class="small section"><summary>Also for sale at the counter</summary><div class="list">${pub.products.map((x) => `<div class="item"><span class="grow">${esc(x.name)}</span><span>${esc(priceOr(x.price, cur()))}</span></div>`).join('')}</div></details>` : ''}</div>
         <div class="step"><div class="step-h"><span class="step-n">2</span><h2>Who</h2></div>
           <div class="chairs" id="chairs"></div></div>
       </div>
@@ -190,7 +190,7 @@ function chairs() {
   if (pick.staff !== 'any' && !canDoAll(pick.staff)) pick.staff = 'any';
   const ok = pub.barbers.filter((b) => canDoAll(b.id));
   $('#chairs').innerHTML = (ok.length > 1 ? `<button class="chair" data-act="barber" data-id="any" aria-pressed="${pick.staff === 'any'}"><span class="av">★</span><b>Anyone available</b></button>` : '')
-    + ok.map((b) => `<button class="chair" data-act="barber" data-id="${b.id}" aria-pressed="${pick.staff === b.id || (ok.length === 1 && pick.staff === 'any')}"><span class="av">${esc(initials(b.name))}</span><b>${esc(b.name)}</b></button>`).join('')
+    + ok.map((b) => `<button class="chair" data-act="barber" data-id="${b.id}" aria-pressed="${pick.staff === b.id || (ok.length === 1 && pick.staff === 'any')}"><span class="av">${esc(initials(b.name))}</span><b>${esc(b.name)}</b>${b.ratings ? `<span class="small">★ ${b.rating} (${b.ratings})</span>` : ''}</button>`).join('')
     || '<p class="mute small">Nobody does all of these together. Book them separately.</p>';
   if (ok.length === 1) pick.staff = ok[0].id;
 }
@@ -319,6 +319,10 @@ function ics(b) {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
+// Five stars to tap once a visit is done. act: which handler sends it.
+const rateRow = (v, act) => (v.parts.some((x) => x.status === 'completed') ? `<span class="rate" role="group" aria-label="Rate ${esc(v.barber)}"><span class="small mute">${v.rating ? 'Your rating' : `Rate ${esc(v.barber)}`}</span>${[1, 2, 3, 4, 5].map((n) =>
+  `<button data-act="${act}" data-id="${v.id}" data-n="${n}" aria-label="${n} star${n > 1 ? 's' : ''}" aria-pressed="${v.rating === n}">${n <= (v.rating || 0) ? '★' : '☆'}</button>`).join('')}</span>` : '');
+
 // Bookings made together show as one visit.
 function visits(list) {
   const out = [], seen = new Map();
@@ -332,6 +336,7 @@ function visits(list) {
     const f = v.parts[0], l = v.parts.at(-1);
     Object.assign(v, { id: f.id, start: f.start, time: f.time, end: l.end, mins: l.start + l.mins - f.start, ref: f.ref, service: v.parts.map((x) => x.service).join(' + '),
       price: v.parts.reduce((n, x) => n + x.price, 0), listPrice: v.parts.reduce((n, x) => n + x.listPrice, 0), discount: v.parts.reduce((n, x) => n + x.discount, 0),
+      rating: v.parts.find((x) => x.rating)?.rating ?? null,
       points: v.parts.reduce((n, x) => n + (x.status === 'completed' ? x.points : 0), 0) });
   }
   return out;
@@ -391,7 +396,7 @@ VIEWS.visits = async () => {
         ${w.notifiedAt ? `<a class="btn go sm" href="#book?${w.barberId ? `b=${w.barberId}&` : ''}s=${w.serviceId}&d=${w.date}">A time opened: book</a>` : '<span class="tag warn">Waiting</span>'}
         <button class="btn ghost sm" data-act="unwait" data-id="${w.id}">Remove</button></div>`).join('')}</div></div>` : ''}
     <div class="section"><h2>History</h2><div class="list">${old.length ? old.map((b) => `
-      <div class="item"><span class="grow"><strong>${esc(b.service)}</strong><br><span class="mute">${esc(niceDate(b.date))}, ${esc(b.time)} with ${esc(b.barber)}${atShop(b)}</span></span>
+      <div class="item"><span class="grow"><strong>${esc(b.service)}</strong><br><span class="mute">${esc(niceDate(b.date))}, ${esc(b.time)} with ${esc(b.barber)}${atShop(b)}</span>${rateRow(b, 'rate')}</span>
         ${statusTag(b)}${b.points ? `<strong class="num">+${b.points}</strong>` : ''}${b.status !== 'booked' ? `<button class="btn ghost sm" data-act="again" data-id="${b.id}">Book again</button>` : ''}</div>`).join('') : empty('Your past visits will show here.')}</div></div>`);
 };
 
@@ -408,7 +413,8 @@ VIEWS.manage = async () => {
       <h2>${esc(dayLabel(x.date))}, ${esc(x.time)} – ${esc(x.end)}</h2>
       <p>${esc(x.service)} with ${esc(x.barber)} · ${esc(money(x.price, s.currency))}</p>
       <p class="row"><span class="mute small">Booking ref</span><span class="code">${esc(x.ref)}</span>${statusTag(x)}</p>
-      ${s.address ? `<p class="small"><a href="https://maps.google.com/?q=${encodeURIComponent(s.address)}" target="_blank" rel="noopener">${esc(s.address)}</a></p>` : ''}
+      ${rateRow(x, 'mrate')}
+      ${s.address ? `<p class="small"><a href="https://maps.google.com/?q=${encodeURIComponent(`${s.name}, ${s.address}`)}" target="_blank" rel="noopener">${esc(s.address)}</a></p>` : ''}
       <div class="row">${live ? '<button class="btn teal sm" data-act="mics">Add to calendar</button>' : ''}
         ${live && v.canChange ? '<button class="btn ghost sm" data-act="mmove">Move</button><button class="btn danger sm" data-act="mcancel">Cancel</button>' : ''}
         <a class="btn ghost sm" href="#book">Book ${live ? 'another' : 'again'}</a></div>
@@ -758,6 +764,8 @@ document.addEventListener('click', async (e) => {
       }
       case 'copy': await navigator.clipboard.writeText(refLink()); toast('Link copied.'); break;
       case 'ics': ics(visits(my.bookings).find((b) => b.id === Number(id))); break;
+      case 'rate': await api('POST', `/api/bookings/${id}/rate`, { stars: Number(t.dataset.n) }); toast('Thanks for rating.'); await VIEWS.visits(); break;
+      case 'mrate': await api('POST', `/api/manage/${encodeURIComponent(manageToken)}/rate`, { stars: Number(t.dataset.n) }); toast('Thanks for rating.'); await VIEWS.manage(); break;
       case 'cancel':
         if (await confirmBox('Cancel this visit?', 'The time opens up for someone else.', 'Yes, cancel it', true)) { await api('POST', `/api/bookings/${id}/cancel`); toast('Cancelled. The time is open again.'); await VIEWS.visits(); }
         break;

@@ -7,6 +7,7 @@ import { planOf } from './billing.js';
 import { WORDS, TEAM_MODES } from './presets.js';
 import { registerMoney } from './money.js';
 import { registerCustomer } from './customer.js';
+import { mapEmbed, googleReviews } from './google.js';
 import { shopNow, isDate, addDays, dow, hm, toMin, utcRange } from './time.js';
 import {
   HttpError, bad, str, int, bool, email, phone, password,
@@ -24,6 +25,8 @@ const conflict = (m) => new HttpError(409, m);
 const rs = (p, cur = 'Rs') => `${cur} ${(p / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 const MAX_MONEY = 100_000_000; // Rs 10 lakh
 const notFound = (m = 'Not found.') => new HttpError(404, m);
+// When a product's photo last changed, or null without one. Goes in its address, so a new photo shows at once.
+const PHOTO_V = '(SELECT floor(extract(epoch FROM f.updated_at) * 1000) FROM product_photos f WHERE f.product_id = p.id)';
 
 export async function registerRoutes(app) {
   const { db, router: r, limiter, events, sessions } = app;
@@ -47,6 +50,7 @@ export async function registerRoutes(app) {
     notice: s.notice, paused: !!s.paused, remindDays: s.remind_days, refPoints: s.ref_points,
     preset: s.preset, word: s.word, teamMode: s.team_mode, modules: s.modules, bufferMin: s.buffer_min, noticeMin: s.notice_min,
     maxPerDay: s.max_per_day, reminderHours: s.reminder_hours, leaderboard: s.leaderboard, vatBp: s.vat_bp, smsOn: s.sms_on, reviewUrl: s.review_url,
+    placeId: s.google_place_id, mapEmbed: mapEmbed(s.google_place_id),
   });
   // The shop as one staff member sees it: their own working days and hours, if they have them.
   const forStaff = (s, b) => (b?.work ? {
@@ -287,7 +291,7 @@ export async function registerRoutes(app) {
       listPrice: b.list_price ?? b.price, discount: b.discount || 0, promo: b.promo_label || '',
       status: b.status, note: b.note, createdAt: b.created_at, shopId: b.shop_id,
       source: b.source, completedAt: b.completed_at, cancelledAt: b.cancelled_at,
-      arrivedAt: b.arrived_at ?? null, startedAt: b.started_at ?? null, series: b.series ?? null, visit: b.visit ?? null,
+      arrivedAt: b.arrived_at ?? null, startedAt: b.started_at ?? null, rating: b.rating ?? null, series: b.series ?? null, visit: b.visit ?? null,
       payment: { status: b.payment_status, method: b.payment_method, paid: b.paid_amount, refunded: b.refunded_amount,
         due: b.status === 'cancelled' ? 0 : Math.max(0, b.price - (b.paid_amount - b.refunded_amount)), paidAt: b.paid_at, refundedAt: b.refunded_at },
       ...(b.shop_name !== undefined ? { shop: b.shop_name, shopSlug: b.shop_slug } : {}),
@@ -439,12 +443,14 @@ export async function registerRoutes(app) {
     const s = await ctxShop(ctx);
     return {
       shop: { ...s, today: shopNow(s.tz) },
-      barbers: await q('SELECT id, name, bio FROM barbers WHERE active = 1 AND shop_id = ? ORDER BY sort, id').all(s.id),
+      barbers: await q(`SELECT b.id, b.name, b.bio, ROUND(AVG(k.rating), 1) AS rating, COUNT(k.rating) AS ratings
+        FROM barbers b LEFT JOIN bookings k ON k.barber_id = b.id AND k.rating IS NOT NULL
+        WHERE b.active = 1 AND b.shop_id = ? GROUP BY b.id ORDER BY b.sort, b.id`).all(s.id),
       services: await q(`SELECT sv.id, sv.name, sv.name_ne AS "nameNe", sv.blurb, sv.mins, sv.price, sv.price_max AS "priceMax", sv.points, sv.category_id AS "categoryId",
           COALESCE((SELECT array_agg(ss.barber_id) FROM service_staff ss WHERE ss.service_id = sv.id), '{}') AS "staffIds"
         FROM services sv WHERE sv.active = 1 AND sv.online AND sv.shop_id = ? ORDER BY sv.sort, sv.id`).all(s.id),
       categories: await q('SELECT id, name, name_ne AS "nameNe" FROM service_categories WHERE shop_id = ? ORDER BY sort, id').all(s.id),
-      products: await q('SELECT id, name, price FROM products WHERE shop_id = ? AND active ORDER BY name').all(s.id),
+      products: await q(`SELECT p.id, p.name, p.price, ${PHOTO_V} AS photo FROM products p WHERE p.shop_id = ? AND p.active ORDER BY p.name`).all(s.id),
       rewards: await q('SELECT id, name, cost FROM rewards WHERE active = 1 AND shop_id = ? ORDER BY cost').all(s.id),
       deals: (await q(`SELECT p.*, (SELECT COUNT(*) FROM bookings b WHERE b.promo_id = p.id AND b.status != 'cancelled') AS uses FROM promos p
         WHERE p.active = 1 AND p.code IS NULL AND p.shop_id = ? AND (p.ends IS NULL OR p.ends >= ?) ORDER BY p.id`).all(s.id, shopNow(s.tz).date))
@@ -452,6 +458,18 @@ export async function registerRoutes(app) {
       shopCount: (await activeShopIds()).length,
     };
   });
+
+  r.add('GET', '/api/public/reviews', async (ctx) => await googleReviews((await ctxShop(ctx)).placeId, app.config.placesKey));
+
+  const productPhoto = async (ctx) => {
+    const f = await q('SELECT jpeg FROM product_photos WHERE product_id = ?').get(int(ctx.params.id, 'Product', { min: 1 }));
+    if (!f) throw notFound('No photo.');
+    // The address carries ?v=<when it changed>, so browsers may keep it.
+    ctx.res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': f.jpeg.length, 'Cache-Control': 'public, max-age=31536000, immutable' });
+    ctx.res.end(f.jpeg);
+  };
+  r.add('GET', '/api/public/products/:id/photo', productPhoto);
+  r.add('GET', '/api/admin/products/:id/photo', { auth: 'admin' }, productPhoto); // the admin domain does not serve /api/public
 
   // Open shops, for the shop picker.
   r.add('GET', '/api/public/shops', async () => ({
@@ -741,7 +759,7 @@ export async function registerRoutes(app) {
   const OWNER = { auth: 'app', roles: ['owner'] };
   const ADMIN = { auth: 'admin' };
   // The admin panel runs the whole shop too: each owner or staff route is also served under /api/admin on the admin sign-in.
-  const shared = (method, appPath, guard, adminPath, handler) => { r.add(method, appPath, guard, handler); r.add(method, adminPath, ADMIN, handler); };
+  const shared = (method, appPath, guard, adminPath, handler) => { r.add(method, appPath, guard, handler); r.add(method, adminPath, { ...ADMIN, maxBody: guard.maxBody }, handler); };
 
   shared('GET', '/api/staff/day', STAFF_AUTH, '/api/admin/day', async (ctx) => {
     const s = await ctxShop(ctx), date = ctx.query.get('date') || shopNow(s.tz).date;
@@ -1125,7 +1143,7 @@ export async function registerRoutes(app) {
         FROM services sv WHERE sv.shop_id = ? ORDER BY sv.active DESC, sv.sort, sv.id`).all(s.id),
       rewards: await q('SELECT * FROM rewards WHERE shop_id = ? ORDER BY active DESC, cost').all(s.id),
       categories: await q('SELECT * FROM service_categories WHERE shop_id = ? ORDER BY sort, id').all(s.id),
-      products: await q('SELECT * FROM products WHERE shop_id = ? ORDER BY active DESC, name').all(s.id),
+      products: await q(`SELECT p.*, ${PHOTO_V} AS photo FROM products p WHERE p.shop_id = ? ORDER BY p.active DESC, p.name`).all(s.id),
     };
   });
 
@@ -1950,6 +1968,21 @@ export async function registerRoutes(app) {
       b.price !== undefined ? int(b.price, 'Price', { min: 0, max: MAX_MONEY }) : p.price,
       b.lowStock !== undefined ? int(b.lowStock, 'Low stock alert', { min: 0, max: 10_000 }) : p.low_stock,
       b.active !== undefined ? bool(b.active) : p.active, p.id);
+    return { ok: true };
+  });
+  // A JPEG as a data: URL (the page shrinks it first); empty takes the photo off.
+  shared('PUT', '/api/owner/products/:id/photo', { ...can('menu'), maxBody: 700 * 1024 }, '/api/admin/products/:id/photo', async (ctx) => {
+    const p = mine(ctx, await q('SELECT * FROM products WHERE id = ?').get(int(ctx.params.id, 'Product', { min: 1 })), 'Product not found.');
+    const { photo } = ctx.body;
+    if (photo === '') await q('DELETE FROM product_photos WHERE product_id = ?').run(p.id);
+    else {
+      const jpeg = Buffer.from(/^data:image\/jpeg;base64,([A-Za-z0-9+/]+=*)$/.exec(photo)?.[1] || '', 'base64');
+      if (jpeg.subarray(0, 3).toString('hex') !== 'ffd8ff') throw bad('Send the photo as a JPEG.');
+      await q(`INSERT INTO product_photos (product_id, shop_id, jpeg) VALUES (?, ?, ?)
+        ON CONFLICT (product_id) DO UPDATE SET jpeg = excluded.jpeg, updated_at = now()`).run(p.id, p.shop_id, jpeg);
+    }
+    await audit(ctx, 'product.photo', `#${p.id} ${photo === '' ? 'removed' : 'set'}`);
+    events.emit('shop', { shopId: p.shop_id });
     return { ok: true };
   });
   // Stock comes in (restock) or is counted again (adjust); sales take it out at checkout.

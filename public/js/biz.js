@@ -1,7 +1,8 @@
 // The business app's desk tools and settings: booking a walk-in or caller, moving a booking, checkout,
 // a customer's record, and how the business runs (team mode, rules, roles, categories, products, staff hours).
-import { $, $$, esc, api, toast, openDialog, closeDialog, formData, busy, money, hm, rupees, toPaisa, plural } from './ui.js';
+import { $, $$, esc, api, toast, openDialog, closeDialog, formData, busy, money, hm, rupees, priceOr, toPaisa, plural } from './ui.js';
 import { METHODS } from './pay.js';
+import { photoDialog, photoUrl } from './photo.js';
 
 const reqId = () => crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const WORD = { customer: 'Customer', client: 'Client', patient: 'Patient', member: 'Member', student: 'Student' };
@@ -169,8 +170,8 @@ export async function businessPanel(box, { me, catalog, refresh }) {
     <div class="card stack"><div class="h-row"><h2>Categories</h2><button class="btn go sm" id="addCat">Add</button></div>
       <div class="list">${catalog.categories.map((c) => `<div class="item"><span class="grow">${esc(c.name)} <span class="small mute">${plural(catalog.services.filter((x) => x.category_id === c.id).length, 'service')}</span></span><button class="btn ghost sm" data-cat="${c.id}">Rename</button><button class="btn ghost sm" data-delcat="${c.id}">Remove</button></div>`).join('') || '<p class="mute small">Group the menu, for example Hair, Nails, Massage.</p>'}</div></div>
     <div class="card stack"><div class="h-row"><h2>Products</h2><button class="btn go sm" id="addProd">Add</button></div>
-      <div class="list">${catalog.products.map((p) => `<div class="item"><span class="grow"><strong>${esc(p.name)}</strong> ${p.active ? '' : '<span class="tag">Hidden</span>'}<br><span class="small mute">${esc(money(p.price, cur))}</span></span>
-        <span class="tag ${p.stock <= p.low_stock ? 'warn' : ''}">${p.stock} in stock</span><button class="btn ghost sm" data-stock="${p.id}">Stock</button><button class="btn ghost sm" data-prod="${p.id}">Edit</button></div>`).join('') || '<p class="mute small">Things you sell at the counter. Stock goes down at checkout.</p>'}</div></div>
+      <div class="list">${catalog.products.map((p) => `<div class="item">${p.photo ? `<img class="thumb" src="${photoUrl('/api/public', p)}" alt="">` : ''}<span class="grow"><strong>${esc(p.name)}</strong> ${p.active ? '' : '<span class="tag">Hidden</span>'}<br><span class="small mute">${esc(priceOr(p.price, cur))}</span></span>
+        <span class="tag ${p.stock <= p.low_stock ? 'warn' : ''}">${p.stock} in stock</span><button class="btn ghost sm" data-stock="${p.id}">Stock</button><button class="btn ghost sm" data-photo="${p.id}">Photo</button><button class="btn ghost sm" data-prod="${p.id}">Edit</button></div>`).join('') || '<p class="mute small">Things you sell at the counter. Stock goes down at checkout.</p>'}</div></div>
     <div class="card stack"><h2>Working hours</h2><p class="small mute">Each person's days and hours, if not the same as the business's.</p>
       <div class="list">${catalog.barbers.filter((b) => b.active).map((b) => `<div class="item"><span class="grow"><strong>${esc(b.name)}</strong><br><span class="small mute">${b.work ? `${b.work.days.map((d) => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d]).join(', ')} · ${hm(b.work.open)}–${hm(b.work.close)}` : 'Business hours'}</span></span><button class="btn ghost sm" data-work="${b.id}">Change</button></div>`).join('')}</div></div>`;
 
@@ -205,6 +206,8 @@ export async function businessPanel(box, { me, catalog, refresh }) {
       const p = catalog.products.find((x) => x.id === Number(ds.prod));
       simple('Edit product', F('name', 'Name', p.name, 'required maxlength="60"') + `<div class="two">${F('price', `Price (${esc(cur)})`, rupees(p.price), 'inputmode="decimal" required')}${F('lowStock', 'Warn when down to', p.low_stock, 'type="number" min="0"')}</div><label class="check"><input type="checkbox" name="active" ${p.active ? 'checked' : ''}> For sale</label>`,
         `/api/owner/products/${p.id}`, 'PATCH', (d) => ({ ...d, price: toPaisa(d.price), lowStock: Number(d.lowStock), active: !!d.active }));
+    } else if (ds.photo) {
+      photoDialog({ product: catalog.products.find((x) => x.id === Number(ds.photo)), save: '/api/owner', view: '/api/public', onDone: refresh });
     } else if (ds.stock) {
       simple('Stock', `<label class="field">What happened<select name="reason"><option value="restock">A delivery came in</option><option value="adjust">I counted again (+ or −)</option></select></label>${F('delta', 'How many', '', 'type="number" required')}`,
         `/api/owner/products/${ds.stock}/stock`, 'POST', (d) => ({ reason: d.reason, delta: Number(d.delta) }));

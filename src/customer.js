@@ -397,6 +397,21 @@ export function registerCustomer(app, d) {
     await audit(ctx, 'booking.moved.link', `#${after.map((x) => x.id).join(',')} -> ${after[0].date} ${hm(after[0].start_min)}`);
     return visitOut(await shopOf(after[0].shop_id), after);
   });
+  // Stars for the barber, once the visit is done. One rating per visit; rating again replaces it.
+  async function rateVisit(ctx, list) {
+    const done = list.find((x) => x.status === 'completed');
+    if (!done) throw conflict('You can rate your barber once the visit is done.');
+    const stars = int(ctx.body.stars, 'Rating', { min: 1, max: 5 });
+    await q('UPDATE bookings SET rating = CASE WHEN id = ? THEN ?::smallint END WHERE id = ANY(?)').run(done.id, stars, list.map((x) => x.id));
+    await audit(ctx, 'booking.rated', `#${done.id} barber ${done.barber_id} ${stars}`);
+    return { ok: true };
+  }
+  r.add('POST', '/api/manage/:token/rate', async (ctx) => await rateVisit(ctx, await byToken(ctx)));
+  r.add('POST', '/api/bookings/:id/rate', CUSTOMER, async (ctx) => {
+    const b = await q(`${ROWS} WHERE b.id = ?`).get(int(ctx.params.id, 'Booking', { min: 1 }));
+    if (!b || b.customer_id !== ctx.user.id) throw notFound('Booking not found.');
+    return await rateVisit(ctx, await visitOf(b));
+  });
   r.add('POST', '/api/bookings/:id/reschedule', CUSTOMER, async (ctx) => {
     const b = await q(`${ROWS} WHERE b.id = ?`).get(int(ctx.params.id, 'Booking', { min: 1 }));
     if (!b || b.customer_id !== ctx.user.id) throw notFound('Booking not found.');
@@ -451,7 +466,7 @@ export function registerCustomer(app, d) {
     const data = {
       exported: new Date().toISOString(), profile: await me(uid),
       businesses: await q('SELECT s.name AS business, c.name, c.phone, c.birthday, c.created_at AS since FROM customers c JOIN shops s ON s.id = c.shop_id WHERE c.user_id = ?').all(uid),
-      bookings: await q('SELECT s.name AS business, b.ref, b.date, b.start_min, b.service, b.price, b.status, b.note FROM bookings b JOIN shops s ON s.id = b.shop_id WHERE b.customer_id = ? ORDER BY b.date').all(uid),
+      bookings: await q('SELECT s.name AS business, b.ref, b.date, b.start_min, b.service, b.price, b.status, b.note, b.rating FROM bookings b JOIN shops s ON s.id = b.shop_id WHERE b.customer_id = ? ORDER BY b.date').all(uid),
       points: await q('SELECT s.name AS business, p.delta, p.label, p.created_at FROM points p JOIN shops s ON s.id = p.shop_id WHERE p.customer_id = ? ORDER BY p.id').all(uid),
       texts: await q('SELECT s.name AS business, l.kind, l.body, l.created_at FROM sms_log l JOIN shops s ON s.id = l.shop_id WHERE l.user_id = ? ORDER BY l.id').all(uid),
       notifications: await q('SELECT title, body, created_at FROM notifications WHERE user_id = ? ORDER BY id').all(uid),
@@ -510,7 +525,7 @@ export function registerCustomer(app, d) {
     if (!mobile(ctx.body.phone)) throw bad('Enter a Nepali mobile number, like 98XXXXXXXX.');
     const out = await sms.send({
       shopId: s.id, to: ctx.body.phone, kind: ctx.body.kind, lang: ctx.body.lang === 'ne' ? 'ne' : 'en', userId: ctx.user.id,
-      vars: { name: 'Sita', business: s.name, service: 'Haircut', staff: 'Rajan', date: niceDay(shopNow(s.tz).date), time: '10:30', ref: 'ABC123', link: site(`/${s.slug}`), review: s.reviewUrl, phone: s.phone },
+      vars: { name: 'Sita', business: s.name, service: 'Haircut', staff: 'Raju Khan', date: niceDay(shopNow(s.tz).date), time: '10:30', ref: 'ABC123', link: site(`/${s.slug}`), review: s.reviewUrl, phone: s.phone },
     });
     await audit(ctx, 'texts.test', ctx.body.kind);
     return { status: out.status, body: out.body };

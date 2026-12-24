@@ -29,8 +29,8 @@ export async function seedDemo(db) {
   };
   console.log('\n=== Demo accounts (SEED_DEMO=1) ===');
   await add('owner', 'Shop Owner', 'owner@demo.local', '9800000001');
-  const rajan = await add('barber', 'Rajan', 'rajan@demo.local', '9800000002');
-  await db.prepare("UPDATE barbers SET user_id = ? WHERE name = 'Rajan' AND user_id IS NULL").run(rajan);
+  const raju = await add('barber', 'Raju Khan', 'raju@demo.local', '9800000002');
+  await db.prepare("UPDATE barbers SET user_id = ? WHERE name = 'Raju Khan' AND user_id IS NULL").run(raju);
   await add('customer', 'Demo Customer', 'customer@demo.local', '9800000003');
   console.log('===================================\n');
 }

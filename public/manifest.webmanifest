@@ -1,14 +1,14 @@
 {
   "id": "/app",
-  "name": "Iris Salon",
-  "short_name": "Iris Salon",
+  "name": "Pretty Hair Unisex Salon",
+  "short_name": "Pretty Hair",
   "description": "Book your barber, see your visits and collect loyalty points.",
   "start_url": "/app",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#071518",
-  "theme_color": "#071518",
+  "background_color": "#16115e",
+  "theme_color": "#16115e",
   "categories": ["lifestyle", "business"],
   "icons": [
     { "src": "/img/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },

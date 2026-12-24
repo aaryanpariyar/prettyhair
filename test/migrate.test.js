@@ -57,7 +57,9 @@ test('the release now in production (one shop) copies across whole, and the app 
   await c.query("SELECT set_config('app.tenant', 'all', false)");
   const one = async (sql, ...a) => (await c.query(sql, a)).rows[0];
   const shop = await one('SELECT * FROM shops');
-  assert.equal(shop.id, 1); assert.equal(shop.name, 'Iris Salon'); assert.equal(shop.notice, 'Closed Saturday'); assert.equal(shop.slug, 'iris-salon');
+  assert.equal(shop.id, 1); assert.equal(shop.name, 'Pretty Hair Unisex Salon', 'renamed by 006'); assert.equal(shop.notice, 'Closed Saturday'); assert.equal(shop.slug, 'iris-salon');
+  assert.deepEqual((await c.query('SELECT name FROM barbers WHERE active = 1 ORDER BY id')).rows.map((x) => x.name), ['Raju Khan', 'Binod Thakur']);
+  assert.deepEqual((await c.query('SELECT name FROM products ORDER BY name')).rows.map((x) => x.name), ['Hair mask', 'Hair serum', 'Shampoo']);
   const b = await one("SELECT * FROM bookings WHERE ref = 'OLD001'");
   assert.equal(b.shop_id, 1); assert.equal(b.price, 50000, 'Rs 500 becomes 50000 paisa'); assert.equal(b.payment_status, 'unknown', 'no payments invented'); assert.equal(b.source, 'unknown');
   assert.equal((await one('SELECT COUNT(*)::int AS n FROM busy')).n, 3, 'two bookings and one block still hold their times');

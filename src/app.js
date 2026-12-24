@@ -32,6 +32,8 @@ export function loadConfig(env = process.env) {
     origin: normalOrigin(env.PUBLIC_ORIGIN),
     // Optional separate address for the admin panel, e.g. admin.example.com. When set, the panel lives only there.
     adminHost: normalOrigin(env.ADMIN_HOST),
+    // Optional: shows the shop's Google reviews on the website.
+    placesKey: env.GOOGLE_PLACES_API_KEY || '',
     production,
   };
 }
@@ -217,7 +219,7 @@ export async function createApp(config = loadConfig()) {
           .run(s.impersonator, 'support.action', `${req.method} ${pathname} as user #${s.user.id} shop #${s.user.shopId}`, ip);
       }
     }
-    if (mutating) ctx.body = await readJson(req);
+    if (mutating) ctx.body = await readJson(req, route.opts.maxBody);
     // Owners and barbers act for one shop only: every query in their request is pinned to it, and row-level security
     // in the database refuses rows from any other shop. Everyone else (admin, customers, visitors) may span shops.
     const shop = ctx.user && ['owner', 'manager', 'receptionist', 'barber'].includes(ctx.user.role) ? ctx.user.shopId : null;

@@ -9,7 +9,7 @@ export const standalone = () => matchMedia('(display-mode: standalone)').matches
 
 // Catch Chrome's install prompt as early as possible, so the button can show it later.
 addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferred = e; });
-addEventListener('appinstalled', () => { deferred = null; hide(); toast('Installed. Iris Salon is on your home screen.'); });
+addEventListener('appinstalled', () => { deferred = null; hide(); toast('Installed. Pretty Hair Unisex Salon is on your home screen.'); });
 
 const hide = () => $$('[data-install]').forEach((b) => { b.hidden = true; });
 
@@ -50,7 +50,7 @@ export async function install() {
       <li>Tap <b>Install app</b> (or <b>Add to Home screen</b>), then <b>Install</b>.</li></ol></div>`;
   const desktop = `<p class="mute">Open this address on your phone, then follow the steps for your phone.</p>
       <p class="row"><span class="code link-code">${esc(url)}</span><button class="btn ghost sm" id="copyLink">Copy link</button></p>`;
-  openDialog(`<div class="in"><p class="eyebrow">No app store needed</p><h2>Get the Iris Salon app</h2>
+  openDialog(`<div class="in"><p class="eyebrow">No app store needed</p><h2>Get the Pretty Hair Unisex Salon app</h2>
     <p class="mute">It goes on your home screen, opens full screen and keeps you signed in.</p>
     ${isIOS ? ios : isAndroid ? android : desktop + ios + android}
     <button class="btn go" data-close>Got it</button></div>`);

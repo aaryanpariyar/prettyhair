@@ -1,4 +1,4 @@
-import { $, $$, esc, api, boot, tilt, magnetic, reveal, reduced, finePointer, money, hm, ampm, niceDate, addDays, comb } from './ui.js';
+import { $, $$, esc, api, boot, tilt, magnetic, reveal, reduced, finePointer, money, stars, priceOr, hm, ampm, niceDate, addDays, comb } from './ui.js';
 import { floatField } from './fx.js';
 import { setupInstall, standalone } from './install.js';
 import { track } from './track.js';
@@ -86,8 +86,13 @@ function fillShop() {
   const s = data.shop;
   for (const el of $$('[data-shop-name]')) el.textContent = s.name;
   if (s.tagline) $('[data-tagline]').textContent = s.tagline;
-  document.title = `${s.name} · Barbershop`;
+  document.title = `${s.name} · Book online`;
   $('#addr').textContent = s.address || '';
+  const place = s.placeId ? `&query_place_id=${encodeURIComponent(s.placeId)}` : '';
+  $('#directions').href = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${s.name}, ${s.address}`)}${place}`;
+  const map = $('#map');
+  map.hidden = !s.mapEmbed;
+  if (s.mapEmbed && map.src !== s.mapEmbed) map.src = s.mapEmbed;
   $('#contact').innerHTML = [s.phone && `<a href="tel:${esc(s.phone.replace(/\s/g, ''))}">${esc(s.phone)}</a>`, s.email && `<a href="mailto:${esc(s.email)}">${esc(s.email)}</a>`].filter(Boolean).join('');
   const today = new Date(s.today.date + 'T00:00:00Z').getUTCDay();
   $('#hours').innerHTML = [1, 2, 3, 4, 5, 6, 0].map((d) => `<li class="${d === today ? 'today' : ''}"><span>${DAYS[d]}</span><span>${s.closedDays.includes(d) ? 'Closed' : `${ampm(s.open)} – ${ampm(s.close)}`}</span></li>`).join('');
@@ -114,6 +119,7 @@ function barbers() {
     <article class="barber tilt reveal" data-b="${b.id}">
       <div class="avatar"><span>${esc(b.name[0] || '?')}</span></div>
       <h3>${esc(b.name)}</h3>
+      ${b.ratings ? `<p class="small">${stars(b.rating)} <b>${b.rating}</b> <span class="mute">from ${b.ratings} rating${b.ratings === 1 ? '' : 's'}</span></p>` : '<p class="small mute">No ratings yet</p>'}
       <p class="mute">${esc(b.bio)}</p>
       <div class="days-mini" aria-hidden="true"></div>
       <p class="next-free small"><span class="pulse"></span><span class="nf">Checking…</span></p>
@@ -121,6 +127,37 @@ function barbers() {
     </article>`).join('');
   $$('#barberGrid .barber').forEach((el, i) => el.style.setProperty('--d', i * 0.1 + 's'));
   for (const a of $$('#barberGrid [data-pick]')) a.addEventListener('click', () => sessionStorage.setItem('pick', JSON.stringify({ barber: Number(a.dataset.pick) })));
+}
+
+const BOTTLE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2h4v4h-4zM8 6h8a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM6 12h12M6 17h12"/></svg>';
+function products() {
+  $('#products').hidden = !data.products.length;
+  $('#prodGrid').innerHTML = data.products.map((p) => `
+    <article class="prod reveal">${p.photo ? `<img class="pic" src="/api/public/products/${p.id}/photo?v=${p.photo}" alt="${esc(p.name)}" loading="lazy">` : `<div class="pic">${BOTTLE}</div>`}
+      <div class="stack"><h3>${esc(p.name)}</h3><p class="mute">${esc(priceOr(p.price, data.shop.currency))}</p></div></article>`).join('');
+}
+
+// Reviews come from Google, unedited. They slide on their own until someone touches them.
+async function reviews() {
+  const { placeId } = data.shop;
+  if (!placeId) return;
+  $('#revAll').href = `https://search.google.com/local/reviews?placeid=${encodeURIComponent(placeId)}`;
+  $('#revWrite').href = `https://search.google.com/local/writereview?placeid=${encodeURIComponent(placeId)}`;
+  $('#reviews').hidden = false;
+  const g = await api('GET', '/api/public/reviews').catch(() => null);
+  if (!g?.reviews.length) return;
+  const box = $('#revTrack');
+  $('#revScore').innerHTML = `${stars(g.rating)} <b>${g.rating}</b> from ${g.count} reviews on Google`;
+  box.innerHTML = g.reviews.map((r) => `<figure class="rev">${stars(r.stars)}<p>${esc(r.text)}</p>
+    <figcaption class="small">${/^https:/.test(r.link) ? `<a href="${esc(r.link)}" target="_blank" rel="noopener">${esc(r.author)}</a>` : esc(r.author)} <span class="mute">${esc(r.when)}</span></figcaption></figure>`).join('');
+  box.hidden = false;
+  if (reduced) return;
+  const timer = setInterval(() => {
+    if (box.matches(':hover') || document.hidden) return;
+    const end = box.scrollLeft + box.clientWidth >= box.scrollWidth - 4;
+    box.scrollTo({ left: end ? 0 : box.scrollLeft + box.firstElementChild.offsetWidth + 18, behavior: 'smooth' });
+  }, 4500);
+  for (const ev of ['pointerdown', 'wheel', 'focusin']) box.addEventListener(ev, () => clearInterval(timer), { once: true, passive: true });
 }
 
 async function availability(flashId) {
@@ -234,9 +271,9 @@ async function signedIn() {
 async function load(first = true) {
   try { data = await api('GET', '/api/public/shop'); } catch { $('#liveText').textContent = 'Could not reach the shop just now'; return; }
   track('shop_viewed');
-  fillShop(); services(); barbers(); offers();
+  fillShop(); services(); barbers(); products(); offers();
   if (first && data.shopCount > 1) shopPicker();
-  if (first) calculator();
+  if (first) { calculator(); reviews(); }
   reveal(); tilt(); magnetic();
   availability();
   if (first) live();

@@ -1,10 +1,10 @@
 // Service worker: makes the site installable and lets the app open offline.
 // It never caches /api (personal data, live slots) or the admin panel.
-const CACHE = 'iris-v7';
+const CACHE = 'iris-v8';
 const SHELL = [
   '/', '/app', '/login', '/offline.html', '/manifest.webmanifest',
   '/css/base.css', '/css/site.css', '/css/app.css',
-  '/js/ui.js', '/js/fx.js', '/js/landing.js', '/js/app.js', '/js/login.js', '/js/shopform.js', '/js/install.js', '/js/push.js', '/js/growth.js', '/js/pay.js', '/js/dash.js', '/js/track.js', '/js/qr.js',
+  '/js/ui.js', '/js/fx.js', '/js/landing.js', '/js/app.js', '/js/login.js', '/js/shopform.js', '/js/install.js', '/js/push.js', '/js/growth.js', '/js/pay.js', '/js/dash.js', '/js/track.js', '/js/qr.js', '/js/photo.js',
   '/img/icon.svg', '/img/icon-192.png', '/img/icon-512.png',
 ];
 
@@ -42,7 +42,7 @@ self.addEventListener('fetch', (e) => {
 self.addEventListener('push', (e) => {
   let m = {};
   try { m = e.data ? e.data.json() : {}; } catch { m = { body: e.data?.text() }; }
-  e.waitUntil(self.registration.showNotification(m.title || 'Iris Salon', {
+  e.waitUntil(self.registration.showNotification(m.title || 'Pretty Hair Unisex Salon', {
     body: m.body || '', icon: '/img/icon-192.png', badge: '/img/icon-192.png', tag: m.tag, renotify: !!m.tag, data: { url: m.url || '/app' },
   }));
 });

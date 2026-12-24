@@ -1,4 +1,4 @@
-# Iris Salon: barbershop website, booking app and admin panel
+# Pretty Hair Unisex Salon: barbershop website, booking app and admin panel
 
 One small Node.js server on **PostgreSQL**. Its only package is the `pg` driver; everything else is Node's built-in crypto and HTTP.
 
@@ -24,7 +24,7 @@ npm install
 DATABASE_URL=postgres://postgres@127.0.0.1:5432/bookflow SEED_DEMO=1 npm start    # http://127.0.0.1:3000
 ```
 
-The first start creates the tables (files in `migrations/`, each applied once), an admin account with a **one-time password** for `/admin`, and with `SEED_DEMO=1` demo logins for an owner, a barber (Rajan) and a customer.
+The first start creates the tables (files in `migrations/`, each applied once), an admin account with a **one-time password** for `/admin`, and with `SEED_DEMO=1` demo logins for an owner, a barber (Raju Khan) and a customer.
 
 **Tests** need a PostgreSQL server too; each test file makes its own throwaway database there and drops it afterwards:
 
@@ -121,6 +121,12 @@ The owner's **Money** tab (and managers given "money reports"). Migration 004 ad
 - **Goals** for a day, week (Sunday to Saturday), month or year on revenue, bookings, new customers, average ticket, retail, online share or one person's revenue: target, actual, %, the daily pace still needed, and on track / at risk / behind. Suggestions are the last 3 full months +10%. Owners are notified at 50%, 100%, and when behind past half way, once each. A goal can repeat. Staff see the month's ranking on their desk unless the owner hides it.
 
 With 50,000 bookings on one shop, every Money screen answered in under 1 s on a laptop.
+
+## Website: ratings, products, Google reviews and map
+
+- After a visit is marked done, the customer rates their barber 1 to 5 stars, under Visits in the app or on their private link (`/m/<code>`). One rating per visit, and it can be changed. Averages show on the website and when picking a barber.
+- Product photos: the owner's Shop tab (Products → Photo), or the admin panel's Menu and rewards page. The browser shrinks photos before sending. A product priced 0 shows "Ask at the counter".
+- The map and review links come from the shop's Google place id (`shops.google_place_id`). For the sliding reviews, set `GOOGLE_PLACES_API_KEY` (a Google Cloud key with Places API (New) enabled). Google returns at most 5 reviews; they are asked for at most once an hour. Without a key the site only links to the reviews.
 
 ## Customer booking page and text messages (SMS)
 
