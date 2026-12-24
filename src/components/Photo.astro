@@ -1,0 +1,11 @@
+---
+import Todo from './Todo.astro';
+import { translator } from '../lib/site.js';
+const { photo, lang, what, eager = false, class: cls } = Astro.props;
+---
+{photo.src
+  ? <img src={photo.src} alt={translator(lang)(photo.alt) ?? ''} loading={eager ? 'eager' : 'lazy'} fetchpriority={eager ? 'high' : undefined} decoding="async" class:list={['w-full rounded-lg object-cover', cls]} />
+  : <div class:list={['hatch flex w-full items-center justify-center rounded-lg p-4 text-center', cls]}><Todo what={what} /></div>}
+<style>
+  .hatch { background: repeating-linear-gradient(135deg, #e6e4f7 0 14px, #f3f2fb 14px 28px); }
+</style>

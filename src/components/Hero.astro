@@ -1,0 +1,29 @@
+---
+import Photo from './Photo.astro';
+import { salon, ui, translator, links } from '../lib/site.js';
+const { lang } = Astro.props;
+const t = translator(lang), l = links(lang);
+const nav = ['services', 'gallery', 'loyalty', 'visit'];
+---
+<div class="bg-highlight">
+  <header class="wrap flex items-center justify-between gap-6 py-4">
+    <nav aria-label={lang === 'ne' ? 'मेनु' : 'Menu'} class="flex gap-5 font-bold sm:gap-8">
+      {nav.map((id, i) => <a href={`#${id}`} class:list={['py-2 underline-offset-4 hover:underline', (i === 1 || i === 2) && 'max-sm:hidden']}>{t(ui[id])}</a>)}
+    </nav>
+    <a href={lang === 'en' ? '/ne/' : '/'} hreflang={lang === 'en' ? 'ne' : 'en'} lang={lang === 'en' ? 'ne' : 'en'}
+      class="flex min-h-11 shrink-0 items-center rounded-lg border-2 border-dark px-4 font-bold hover:bg-dark hover:text-white"
+      style="font-family: system-ui, sans-serif">{lang === 'en' ? 'नेपाली' : 'English'}</a>
+  </header>
+  <div id="main" tabindex="-1" class="wrap grid items-end gap-8 pt-6 md:grid-cols-[1.15fr_1fr] md:gap-12 md:pt-10">
+    <div class="md:pb-20">
+      <h1 class:list={['mb-5', lang === 'en' ? 'text-[clamp(4rem,19vw,8.5rem)] leading-[.86]! md:text-[clamp(5rem,10vw,8.5rem)]' : 'text-[clamp(2.6rem,11vw,5rem)] md:text-[clamp(3rem,6vw,5rem)]']}>{t(salon.name)}</h1>
+      <p class="mb-7 max-w-[34ch] text-xl leading-snug sm:text-2xl">{t(salon.promise)}</p>
+      <div class="flex flex-wrap gap-3">
+        <a class="btn btn-book max-sm:w-full" href={l.book}>{t(ui.book)}</a>
+        <a class="btn btn-line max-sm:flex-1" href={l.call}>{t(ui.call)}</a>
+        <a class="btn btn-line max-sm:flex-1" href={l.whatsapp}>{t(ui.whatsapp)}</a>
+      </div>
+    </div>
+    <Photo photo={salon.hero} lang={lang} what="main salon photo" eager class="aspect-4/3 rounded-b-none! md:aspect-4/5 md:max-h-[36rem]" />
+  </div>
+</div>

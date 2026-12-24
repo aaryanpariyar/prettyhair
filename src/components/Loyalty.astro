@@ -1,0 +1,18 @@
+---
+import { ui, translator } from '../lib/site.js';
+const { lang } = Astro.props;
+const t = translator(lang);
+---
+<section id="loyalty" class="on-dark bg-mid py-16 text-white sm:py-24">
+  <div class="wrap">
+    <h2 class="title mb-10 max-w-[16ch]">{t(ui.loyaltyTitle)}</h2>
+    <ol class="grid gap-8 md:grid-cols-3 md:gap-10">
+      {ui.loyaltySteps.map((s) => (
+        <li class="border-t-2 border-highlight pt-4">
+          <h3 class="mb-2 text-3xl text-highlight">{t(s.title)}</h3>
+          <p>{t(s.text)}</p>
+        </li>
+      ))}
+    </ol>
+  </div>
+</section>

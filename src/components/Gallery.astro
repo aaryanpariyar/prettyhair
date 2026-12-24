@@ -1,0 +1,11 @@
+---
+import Photo from './Photo.astro';
+import { salon, ui, translator } from '../lib/site.js';
+const { lang } = Astro.props;
+---
+<section id="gallery" class="wrap pb-16 sm:pb-24">
+  <h2 class="title mb-10">{translator(lang)(ui.gallery)}</h2>
+  <ul class="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3">
+    {salon.gallery.map((p, i) => <li><Photo photo={p} lang={lang} what={`gallery photo ${i + 1}`} class="aspect-4/5" /></li>)}
+  </ul>
+</section>

@@ -1,0 +1,23 @@
+---
+import { salon, ui, translator, links, hoursText } from '../lib/site.js';
+const { lang } = Astro.props;
+const t = translator(lang), l = links(lang);
+---
+<section id="visit" class="wrap py-16 sm:py-24">
+  <h2 class="title mb-10">{t(ui.visit)}</h2>
+  <div class="grid gap-10 md:grid-cols-[1fr_1.4fr]">
+    <div>
+      <dl class="grid gap-5 [&_dd]:text-xl [&_dt]:font-bold [&_dt]:text-mid">
+        <div><dt>{t(ui.address)}</dt><dd>{t(salon.address.text)}</dd></div>
+        <div><dt>{t(ui.hours)}</dt><dd>{t(ui.everyDay)}, {hoursText(lang)}</dd></div>
+        <div><dt>{t(ui.phone)}</dt><dd><a class="link inline-block py-1.5" href={l.call}>{salon.phoneDisplay}</a></dd></div>
+        <div><dt>{t(ui.payment)}</dt><dd>{t(salon.payments)}</dd></div>
+      </dl>
+      <div class="mt-8 flex flex-wrap gap-3">
+        <a class="btn btn-line" href={l.whatsapp}>{t(ui.whatsapp)}</a>
+        <a class="btn btn-line" href={l.directions}>{t(ui.directions)}</a>
+      </div>
+    </div>
+    <iframe class="h-96 w-full rounded-lg border-0 bg-[#e6e4f7] md:h-full md:min-h-96" src={l.embed} title={t(ui.map)} loading="lazy" referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe>
+  </div>
+</section>

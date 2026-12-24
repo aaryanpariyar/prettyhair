@@ -1,0 +1,60 @@
+---
+import { salon, translator } from '../lib/site.js';
+const { lang } = Astro.props;
+const t = translator(lang);
+const abs = (p) => (Astro.site ? new URL(p, Astro.site).href : undefined);
+const path = { en: '/', ne: '/ne/' };
+const title = t(salon.metaTitle), description = t(salon.metaDescription);
+const image = abs(salon.shareImage);
+const priced = salon.services.flatMap((g) => g.items.filter((s) => s.name && s.price != null));
+
+// JSON.stringify drops undefined, so facts we do not have yet are left out.
+const schema = {
+  '@context': 'https://schema.org',
+  '@type': 'HairSalon',
+  name: salon.name.en,
+  alternateName: salon.name.ne,
+  description,
+  url: abs(path[lang]),
+  image,
+  telephone: salon.phone,
+  address: {
+    '@type': 'PostalAddress',
+    streetAddress: salon.address.street,
+    addressLocality: salon.address.city,
+    postalCode: salon.address.postalCode,
+    addressCountry: salon.address.country,
+  },
+  geo: { '@type': 'GeoCoordinates', latitude: salon.map.lat, longitude: salon.map.lng },
+  openingHoursSpecification: {
+    '@type': 'OpeningHoursSpecification',
+    dayOfWeek: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
+    opens: salon.hours.opens,
+    closes: salon.hours.closes,
+  },
+  paymentAccepted: salon.payments.en,
+  currenciesAccepted: 'NPR',
+  sameAs: Object.values(salon.social).filter(Boolean),
+  makesOffer: priced.length ? priced.map((s) => ({
+    '@type': 'Offer', price: s.price, priceCurrency: 'NPR', itemOffered: { '@type': 'Service', name: t(s.name) },
+  })) : undefined,
+};
+---
+<title>{title}</title>
+<meta name="description" content={description} />
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content={t(salon.name)} />
+<meta property="og:title" content={title} />
+<meta property="og:description" content={description} />
+<meta property="og:locale" content={lang === 'ne' ? 'ne_NP' : 'en_US'} />
+<meta name="twitter:card" content="summary_large_image" />
+{Astro.site && <>
+  <link rel="canonical" href={abs(path[lang])} />
+  <link rel="alternate" hreflang="en" href={abs('/')} />
+  <link rel="alternate" hreflang="ne" href={abs('/ne/')} />
+  <link rel="alternate" hreflang="x-default" href={abs('/')} />
+  <meta property="og:url" content={abs(path[lang])} />
+  <meta property="og:image" content={image} />
+  <meta property="og:image:alt" content={t(salon.name)} />
+</>}
+<script is:inline type="application/ld+json" set:html={JSON.stringify(schema).replace(/</g, '\\u003c')} />

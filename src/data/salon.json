@@ -1,0 +1,66 @@
+{
+  "name": { "en": "Pretty Hair Unisex Salon", "ne": "प्रिटी हेयर युनिसेक्स सलुन" },
+  "promise": {
+    "en": "Hair, beard, colour, facials and bridal, for men and women in Chakrapath.",
+    "ne": "चक्रपथमा महिला र पुरुष दुवैका लागि कपाल, दाह्री, रङ, फेसियल र दुलही सिँगार।"
+  },
+  "metaTitle": {
+    "en": "Pretty Hair Unisex Salon | Chakrapath, Kathmandu",
+    "ne": "प्रिटी हेयर युनिसेक्स सलुन | चक्रपथ, काठमाडौँ"
+  },
+  "metaDescription": {
+    "en": "Unisex salon in Chakrapath, Kathmandu for hair, beard, colour, facials and bridal. Open every day, {hours}. Book online, call or WhatsApp.",
+    "ne": "चक्रपथ, काठमाडौँको युनिसेक्स सलुन: कपाल, दाह्री, रङ, फेसियल र दुलही सिँगार। हरेक दिन {hours} खुला। अनलाइन, फोन वा WhatsApp बाट बुक गर्नुहोस्।"
+  },
+  "siteUrl": null,
+  "bookingUrl": null,
+  "phone": "+9779714093466",
+  "phoneDisplay": "+977 971-4093466",
+  "address": {
+    "text": { "en": "Chakrapath, Kathmandu 44600, Nepal", "ne": "चक्रपथ, काठमाडौँ ४४६००, नेपाल" },
+    "street": "Chakrapath",
+    "city": "Kathmandu",
+    "postalCode": "44600",
+    "country": "NP"
+  },
+  "map": { "lat": 27.7346189, "lng": 85.3418904 },
+  "hours": { "opens": "08:00", "closes": "19:00" },
+  "payments": { "en": "Cash, eSewa, Khalti and Fonepay QR", "ne": "नगद, eSewa, Khalti र Fonepay QR" },
+  "social": { "Instagram": null, "Facebook": null, "TikTok": null },
+  "colors": { "dark": "#16115e", "mid": "#3730aa", "accent": "#ff653f", "highlight": "#ffc85c" },
+  "shareImage": "/images/share.png",
+  "hero": { "src": null, "alt": null },
+  "services": [
+    { "group": { "en": "Hair", "ne": "कपाल" }, "items": [{ "name": null, "description": null, "minutes": null, "price": null }] },
+    { "group": { "en": "Beard", "ne": "दाह्री" }, "items": [{ "name": null, "description": null, "minutes": null, "price": null }] },
+    { "group": { "en": "Colour", "ne": "रङ" }, "items": [{ "name": null, "description": null, "minutes": null, "price": null }] },
+    { "group": { "en": "Skin and facial", "ne": "छाला र फेसियल" }, "items": [{ "name": null, "description": null, "minutes": null, "price": null }] },
+    { "group": { "en": "Bridal", "ne": "दुलही सिँगार" }, "items": [{ "name": null, "description": null, "minutes": null, "price": null }] }
+  ],
+  "why": [
+    {
+      "title": { "en": "For men and women", "ne": "महिला र पुरुष दुवैका लागि" },
+      "text": { "en": "From beard care to bridal, all in one salon.", "ne": "दाह्री मिलाउनेदेखि दुलही सिँगारसम्म, सबै एउटै सलुनमा।" }
+    },
+    {
+      "title": { "en": "Open every day", "ne": "हरेक दिन खुला" },
+      "text": { "en": "{hours}, Saturdays included.", "ne": "{hours}, शनिबार पनि।" }
+    },
+    {
+      "title": { "en": "Pay your way", "ne": "सजिलो भुक्तानी" },
+      "text": { "en": "Cash, or scan to pay with eSewa, Khalti or Fonepay.", "ne": "नगद, वा eSewa, Khalti र Fonepay को QR स्क्यान गरेर।" }
+    },
+    {
+      "title": { "en": "Book from your phone", "ne": "फोनबाटै बुकिङ" },
+      "text": { "en": "Choose your service and time online with BookFlow.", "ne": "BookFlow मा आफ्नो सेवा र समय अनलाइनै छान्नुहोस्।" }
+    }
+  ],
+  "gallery": [
+    { "src": null, "alt": null },
+    { "src": null, "alt": null },
+    { "src": null, "alt": null },
+    { "src": null, "alt": null },
+    { "src": null, "alt": null },
+    { "src": null, "alt": null }
+  ]
+}

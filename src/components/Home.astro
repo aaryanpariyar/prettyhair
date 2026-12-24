@@ -1,0 +1,43 @@
+---
+import '@fontsource/mukta/400.css';
+import '@fontsource/mukta/700.css';
+import '@fontsource/barlow-condensed/latin-700.css';
+import '../styles/global.css';
+import Seo from './Seo.astro';
+import Hero from './Hero.astro';
+import Services from './Services.astro';
+import WhyUs from './WhyUs.astro';
+import Gallery from './Gallery.astro';
+import Loyalty from './Loyalty.astro';
+import Visit from './Visit.astro';
+import Footer from './Footer.astro';
+import BookBar from './BookBar.astro';
+import { salon, ui, translator } from '../lib/site.js';
+const { lang } = Astro.props;
+const { dark, mid, accent, highlight } = salon.colors;
+// The browser-tab icon is the salon's first letter in its own colours.
+const icon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="${dark}"/><text x="32" y="47" font-family="sans-serif" font-size="42" font-weight="700" text-anchor="middle" fill="${highlight}">${salon.name.en[0]}</text></svg>`;
+---
+<!doctype html>
+<html lang={lang} style={`--c-dark:${dark};--c-mid:${mid};--c-accent:${accent};--c-highlight:${highlight}`}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content={highlight} />
+    <link rel="icon" href={`data:image/svg+xml,${encodeURIComponent(icon)}`} />
+    <Seo lang={lang} />
+  </head>
+  <body>
+    <a href="#main" class="sr-only focus:not-sr-only focus:absolute focus:z-20 focus:bg-white focus:p-4">{translator(lang)(ui.skip)}</a>
+    <main>
+      <Hero lang={lang} />
+      <Services lang={lang} />
+      <WhyUs lang={lang} />
+      <Gallery lang={lang} />
+      <Loyalty lang={lang} />
+      <Visit lang={lang} />
+    </main>
+    <Footer lang={lang} />
+    <BookBar lang={lang} />
+  </body>
+</html>

@@ -1,0 +1,26 @@
+---
+import { salon, ui, translator, links, hoursText } from '../lib/site.js';
+const { lang } = Astro.props;
+const t = translator(lang), l = links(lang);
+const social = Object.entries(salon.social).filter(([, url]) => url);
+---
+<footer class="on-dark bg-dark pt-14 pb-32 text-white md:pb-14">
+  <div class="wrap grid gap-8 md:grid-cols-3">
+    <div>
+      <p class="mb-2 font-display text-3xl leading-tight font-bold">{t(salon.name)}</p>
+      <p>{t(salon.address.text)}</p>
+    </div>
+    <div>
+      <p>{t(ui.everyDay)}, {hoursText(lang)}</p>
+      <p><a class="link inline-block py-2" href={l.call}>{salon.phoneDisplay}</a></p>
+      <p><a class="link inline-block py-2" href={l.whatsapp}>{t(ui.whatsapp)}</a></p>
+    </div>
+    <div>
+      {social.length > 0 && <>
+        <p class="font-bold">{t(ui.social)}</p>
+        <ul class="mb-4 flex flex-wrap gap-x-5">{social.map(([name, url]) => <li><a class="link inline-block py-2" href={url}>{name}</a></li>)}</ul>
+      </>}
+      <p>{t(ui.credit)}</p>
+    </div>
+  </div>
+</footer>

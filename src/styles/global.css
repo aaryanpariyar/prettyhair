@@ -1,0 +1,31 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-dark: var(--c-dark);
+  --color-mid: var(--c-mid);
+  --color-accent: var(--c-accent);
+  --color-highlight: var(--c-highlight);
+  --font-sans: "Mukta", system-ui, sans-serif;
+  --font-display: "Barlow Condensed", "Mukta", system-ui, sans-serif;
+}
+
+@layer base {
+  html { scroll-behavior: smooth; scroll-padding-bottom: 6rem; }
+  body { @apply bg-white font-sans text-lg leading-relaxed text-dark antialiased; }
+  h1, h2, h3 { @apply font-display font-bold; line-height: 1; text-wrap: balance; }
+  /* Devanagari has marks above and below the line, so it needs more room and smaller sizes. */
+  :lang(ne):is(h1, h2, h3) { line-height: 1.35 !important; }
+  :focus-visible { outline: 3px solid var(--c-mid); outline-offset: 3px; }
+  .on-dark :focus-visible { outline-color: var(--c-highlight); }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+}
+
+@layer components {
+  .wrap { @apply mx-auto w-full max-w-6xl px-5 sm:px-8; }
+  .title { @apply text-5xl sm:text-6xl; }
+  .title:lang(ne) { @apply text-4xl sm:text-5xl; }
+  .btn { @apply inline-flex min-h-13 items-center justify-center rounded-lg px-7 py-2 text-lg font-bold no-underline transition-colors; }
+  .btn-book { @apply bg-accent text-dark hover:bg-[color-mix(in_srgb,var(--c-accent)_82%,white)]; }
+  .btn-line { @apply border-2 border-dark text-dark hover:bg-dark hover:text-white; }
+  .link { @apply underline decoration-2 underline-offset-4; }
+}

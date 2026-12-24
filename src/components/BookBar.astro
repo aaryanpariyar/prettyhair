@@ -1,0 +1,7 @@
+---
+import { ui, translator, links } from '../lib/site.js';
+const { lang } = Astro.props;
+---
+<div class="fixed inset-x-0 bottom-0 z-10 border-t border-dark/15 bg-white px-4 pt-3 pb-[max(.75rem,env(safe-area-inset-bottom))] md:hidden">
+  <a class="btn btn-book w-full" href={links(lang).book}>{translator(lang)(ui.book)}</a>
+</div>

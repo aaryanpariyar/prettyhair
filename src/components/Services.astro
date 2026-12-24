@@ -1,0 +1,29 @@
+---
+import Todo from './Todo.astro';
+import { salon, ui, translator, links, number } from '../lib/site.js';
+const { lang } = Astro.props;
+const t = translator(lang);
+---
+<section id="services" class="on-dark bg-dark py-16 text-white sm:py-24">
+  <div class="wrap">
+    <h2 class="title mb-10">{t(ui.servicesTitle)}</h2>
+    <div class="border-t-4 border-highlight">
+      {salon.services.map((g) => (
+        <div class="grid gap-x-10 gap-y-4 border-b border-white/25 py-8 md:grid-cols-[1fr_2fr]">
+          <h3 class:list={['text-highlight', lang === 'en' ? 'text-4xl sm:text-5xl' : 'text-3xl sm:text-4xl']}>{t(g.group)}</h3>
+          <ul class="grid gap-6">
+            {g.items.map((s) => (
+              <li class="grid grid-cols-[1fr_auto] items-baseline gap-x-6 gap-y-1">
+                <span class="text-xl font-bold">{t(s.name) ?? <Todo what="service name" />}</span>
+                <span class="text-right text-xl font-bold tabular-nums">{s.price == null ? <Todo what="price" /> : `${t(ui.currency)} ${number(s.price, lang)}`}</span>
+                <span class="text-white/80">{t(s.description) ?? <Todo what="description" />}</span>
+                <span class="text-right text-white/80">{s.minutes == null ? <Todo what="time" /> : `${number(s.minutes, lang)} ${t(ui.minutes)}`}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+    <a class="btn btn-book mt-10 max-md:hidden" href={links(lang).book}>{t(ui.book)}</a>
+  </div>
+</section>
