@@ -74,7 +74,7 @@ fp.addEventListener('submit', async (e) => {
   } finally { btn.disabled = false; }
 });
 
-$('#fIn').addEventListener('submit', (e) => { e.preventDefault(); submit(e.target, '/api/auth/login', (d) => (!d.email || !d.password ? 'Enter your email and password.' : '')); });
+$('#fIn').addEventListener('submit', (e) => { e.preventDefault(); submit(e.target, '/api/auth/login', (d) => (!d.email || !d.password ? 'Enter your username or email, and your password.' : '')); });
 $('#fUp').addEventListener('submit', (e) => {
   e.preventDefault();
   submit(e.target, '/api/auth/register', (d) => {

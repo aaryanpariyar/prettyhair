@@ -54,7 +54,7 @@ export function commissionOf(rules, barberId, serviceId, amount) {
 
 export function registerMoney(app, d) {
   const { router: r } = app;
-  const { q, db, tx, shared, can, STAFF_AUTH, ctxShop, shopOf, activeShopIds, ledger, metrics, periodOf, audit, toCsv, mine, notifier, fire, MAX_MONEY } = d;
+  const { q, db, tx, shared, can, STAFF_AUTH, ctxShop, shopOf, jobShopIds, ledger, metrics, periodOf, audit, toCsv, mine, notifier, fire, MAX_MONEY } = d;
   const sumNet = (rows) => sum(rows, (p) => p.net);
   const optDay = (v, s, name = 'Day') => { if (v === undefined || v === '' || v === null) return shopNow(s.tz).date; if (!isDate(v)) throw bad(`${name} must be a date.`); return v; };
   const sendFile = (ctx, type, name, body) => {
@@ -283,7 +283,7 @@ export function registerMoney(app, d) {
     const y = 712 - months.length * 18 - 6, tot = (k) => sum(months, (m) => m[k]);
     it.push({ line: [50, y + 12, 545, y + 12] }, { text: 'Total', x: 50, y: y - 4, font: 'b' }, { text: money(tot('revenue')), x: 300, y: y - 4, font: 'm', right: true },
       { text: money(tot('expenses')), x: 420, y: y - 4, font: 'm', right: true }, { text: money(tot('profit')), x: 545, y: y - 4, font: 'm', right: true },
-      { text: 'Revenue is money taken (payments less refunds) on the shop calendar. Expenses as entered in BookFlow.', x: 50, y: 60, size: 8 });
+      { text: 'Revenue is money taken (payments less refunds) on the shop calendar. Expenses as entered by the salon.', x: 50, y: 60, size: 8 });
     return pdf(it);
   }
 
@@ -461,7 +461,7 @@ export function registerMoney(app, d) {
   const NAMES = { revenue: 'revenue', bookings: 'bookings', new_customers: 'new customers', avg_ticket: 'average ticket', retail: 'retail sales', online_share: 'online booking share', staff_revenue: 'staff revenue' };
   app.moneyJobs = async () => {
     let expenses = 0, alerts = 0;
-    for (const id of await activeShopIds()) {
+    for (const id of await jobShopIds()) {
       try {
         const s = await shopOf(id), today = shopNow(s.tz).date;
         expenses += await monthlyExpenses(s);

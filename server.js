@@ -26,7 +26,7 @@ if (importFile && importFile !== 'skip') {
   }
 }
 const app = await createApp(config);
-await ensureAdmin(app.db, process.env);
+if (!config.siteShop) await ensureAdmin(app.db, process.env); // a salon's own site has no panel to sign in to
 if (process.env.SEED_DEMO === '1') await seedDemo(app.db);
 app.notifier.start();
 // Invoices each subscription period once it starts. Hourly is plenty, and running twice never bills twice.

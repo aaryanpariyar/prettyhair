@@ -102,7 +102,7 @@ export async function createNotifier({ db, config, shopOf, shopIds }) {
     } catch (e) { console.warn('Email failed', e.message); return false; }
   }
 
-  const siteUrl = (path) => (config.origin ? `https://${config.origin}` : '') + path;
+  const siteUrl = (path, s) => s?.website ? s.website + path : (config.origin ? `https://${config.origin}` : '') + path;
   const unsubToken = (uid) => hmac(secret, 'unsub:' + uid).toString('base64url').slice(0, 32);
 
   // Save to the inbox, then push to every device the person turned notifications on for.
@@ -193,6 +193,7 @@ export async function createNotifier({ db, config, shopOf, shopIds }) {
 
   // "Time for a cut" nudges, a set number of days after the last visit to this shop. Sent in the daytime only.
   async function tickReminders(s, now) {
+    if (config.adminOnly && !s.website) return; // nowhere to book online
     if (!s.remindDays || now.min < 10 * 60 || now.min > 19 * 60) return;
     const cutoff = addDays(now.date, -s.remindDays);
     const rows = await q(`SELECT u.id, u.name, MAX(b.date) AS last FROM users u JOIN bookings b ON b.customer_id = u.id AND b.status = 'completed' AND b.shop_id = ?
@@ -205,10 +206,10 @@ export async function createNotifier({ db, config, shopOf, shopIds }) {
       const days = Math.round((Date.parse(now.date) - Date.parse(u.last)) / 864e5);
       const first = u.name.split(' ')[0];
       const body = joke({ name: first, barber: lastB?.name || 'Your barber', days, mm: Math.round(days * 0.4) });
-      const unsub = siteUrl(`/api/unsubscribe?u=${u.id}&t=${unsubToken(u.id)}`);
+      const unsub = siteUrl(`/api/unsubscribe?u=${u.id}&t=${unsubToken(u.id)}`, s);
       await notify(u.id, {
         title: `Time for a fresh cut, ${first}? ✂️`, body, url: s.id === 1 ? '/app#book' : `/app?shop=${encodeURIComponent(s.slug)}#book`, shopId: s.id,
-        emailExtra: `<p><a href="${siteUrl(s.id === 1 ? '/app#book' : `/app?shop=${encodeURIComponent(s.slug)}#book`)}" style="display:inline-block;background:#e2382f;color:#fff;padding:12px 22px;border-radius:99px;text-decoration:none;font-weight:700">Book a chair</a></p>
+        emailExtra: `<p><a href="${siteUrl(s.id === 1 ? '/app#book' : `/app?shop=${encodeURIComponent(s.slug)}#book`, s)}" style="display:inline-block;background:#e2382f;color:#fff;padding:12px 22px;border-radius:99px;text-decoration:none;font-weight:700">Book a chair</a></p>
           <p style="font-size:12px;color:#6f9196">Don't want these? <a style="color:#6f9196" href="${unsub}">Turn off haircut reminders</a>.</p>`,
       });
     }

@@ -1,5 +1,5 @@
 // Platform Admin screens: clients, invoices, finance and plans. Money from the server is integer paisa.
-import { $, esc, api, toast, openDialog, closeDialog, confirmBox, formData, busy, plural, when, niceDate, npr, toPaisa, rupees, downloadCsv } from './ui.js';
+import { $, esc, api, toast, openDialog, closeDialog, confirmBox, formData, busy, plural, when, niceDate, npr, toPaisa, rupees, downloadCsv, randomPassword, shareLogin } from './ui.js';
 
 const KINDS = { barbershop: 'Barbershop', salon: 'Salon', spa: 'Spa', clinic: 'Clinic', gym: 'Gym', tutor: 'Tutor', other: 'Other' };
 const STATUS = { active: ['ok', 'Active'], trial: ['teal', 'Trial'], suspended: ['warn', 'Suspended'], cancelled: ['', 'Cancelled'], archived: ['bad', 'Archived'] };
@@ -20,7 +20,7 @@ const errOf = (f) => (x) => { f.querySelector('.err').textContent = x.message; }
 // Bar widths are set from script: the Content-Security-Policy refuses inline style attributes.
 const widths = () => document.querySelectorAll('[data-w]').forEach((el) => { el.style.width = el.dataset.w + '%'; });
 
-export function platformViews({ VIEWS, paint, handle, go, pickShop, reloadShops }) {
+export function platformViews({ VIEWS, paint, handle, go, loginUrl, pickShop, reloadShops }) {
   let list = [], plans = null, invoices = [], payments = [], fin = null, expenses = [], detail = null;
   let clientId = Number(sessionStorage.getItem('client')) || null;
   const csv = {}; // name -> () => [file, head, rows], for whatever is on screen
@@ -35,7 +35,7 @@ export function platformViews({ VIEWS, paint, handle, go, pickShop, reloadShops 
     list = r.clients;
     const live = list.filter((c) => c.status !== 'archived');
     const opt = (k, xs, all) => `<select class="input" data-f="${k}"><option value="">${all}</option>${xs.map(([v, l]) => `<option value="${esc(v)}" ${String(f[k]) === String(v) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
-    paint(`<div class="h-row"><div><h1>Clients</h1><p class="mute">Every business on the platform, its plan and what it owes you.</p></div><button class="btn go" data-p="newClient">Add client</button></div>
+    paint(`<div class="h-row"><div><h1>Salons</h1><p class="mute">Every salon on the platform, its plan and what it owes you.</p></div><button class="btn go" data-p="newClient">Add salon</button></div>
       <div class="figs">
         <div class="fig"><b>${live.filter((c) => c.status === 'active').length}</b><span>active</span></div>
         <div class="fig"><b>${live.filter((c) => c.status === 'trial').length}</b><span>on trial</span></div>
@@ -69,27 +69,28 @@ export function platformViews({ VIEWS, paint, handle, go, pickShop, reloadShops 
       xs.map((c) => [c.name, c.slug, KINDS[c.kind], c.city, c.ownerName, c.phone, c.email, c.tags.join('; '), c.salesperson, c.status, c.plan, c.cycle, c.perMonth / 100, c.overdue / 100,
         c.lastActive || '', CHECKS.filter(([k]) => c.checklist[k]).length, c.createdAt.slice(0, 10)])];
     const done = (c) => CHECKS.filter(([k]) => c.checklist[k]).length;
-    $('#clientRows').innerHTML = `<div class="h-row"><p class="small mute">${plural(xs.length, 'client')}</p>${csvBtn('clients')}</div>` + table(
+    $('#clientRows').innerHTML = `<div class="h-row"><p class="small mute">${plural(xs.length, 'salon')}</p>${csvBtn('clients')}</div>` + table(
       ['Business', 'Plan', 'Status', 'Rs / month', 'Overdue', 'Owner last in', 'Setup'],
       xs.map((c) => `<tr><td><button class="linkish" data-p="open" data-id="${c.id}"><strong>${esc(c.name)}</strong></button><br><span class="small mute">${esc(KINDS[c.kind])}${c.city ? ` · ${esc(c.city)}` : ''}${c.tags.length ? ` · ${c.tags.map(esc).join(', ')}` : ''}</span></td>
         <td>${esc(c.plan || '–')}${c.cycle === 'year' ? ' <span class="small mute">yearly</span>' : ''}</td><td>${statusTag(c.status)}</td>
         <td class="num">${c.perMonth ? esc(npr(c.perMonth)) : '–'}</td><td class="num">${c.overdue ? `<b class="bad-text">${esc(npr(c.overdue))}</b>` : '–'}</td>
         <td class="small">${c.lastActive ? esc(when(c.lastActive)) : '<span class="dim">Never</span>'}</td>
         <td><div class="meter" title="${done(c)} of 5 setup steps"><i data-s="${done(c)}" data-w="${done(c) * 20}"></i></div><span class="tiny mute">${done(c)}/5</span></td></tr>`),
-      'No clients match.');
+      'No salons match.');
     widths();
   }
 
   async function clientDialog(c) {
     const isNew = !c;
     if (isNew) await loadPresets();
-    c ??= { name: '', slug: '', kind: 'barbershop', ownerName: '', phone: '', email: '', address: '', city: '', panVat: '', notes: '', tags: [], salesperson: '' };
+    c ??= { name: '', slug: '', kind: 'barbershop', ownerName: '', phone: '', email: '', address: '', city: '', panVat: '', notes: '', tags: [], salesperson: '', website: '' };
     const field = (label, name, v, attrs = '') => `<label class="field">${label}<input name="${name}" value="${esc(v)}" ${attrs}></label>`;
-    openDialog(`<form class="stack" id="fClient"><h2>${isNew ? 'Add client' : `Edit ${esc(c.name)}`}</h2>
+    openDialog(`<form class="stack" id="fClient"><h2>${isNew ? 'Add salon' : `Edit ${esc(c.name)}`}</h2>
       <div class="two">${field('Business name', 'name', c.name, 'required maxlength="60"')}
         ${isNew ? `<label class="field">Business type <span class="hint">sets their rules and a starting menu</span><select name="preset">${presets.map((p) => `<option value="${esc(p.code)}">${esc(p.name)}</option>`).join('')}</select></label>`
     : `<label class="field">Business type<select name="kind">${Object.entries(KINDS).map(([k, l]) => `<option value="${k}" ${k === c.kind ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`}</div>
-      ${field('Web address <span class="hint">bookflow.app/this; leave empty to make one from the name</span>', 'slug', c.slug, 'maxlength="40" pattern="[a-z0-9-]*"')}
+      ${field('Short name <span class="hint">used in links; leave empty to make one from the name</span>', 'slug', c.slug, 'maxlength="40" pattern="[a-z0-9-]*"')}
+      ${field('Its own website <span class="hint">only if it runs this booking app; the owner then signs in there. Otherwise leave empty</span>', 'website', c.website, 'maxlength="200" inputmode="url"')}
       <div class="two">${field('Owner name', 'ownerName', c.ownerName, 'maxlength="60"')}${field('Phone', 'phone', c.phone, 'type="tel" maxlength="20"')}</div>
       <div class="two">${field('Email', 'email', c.email, 'type="email" maxlength="254"')}${field('PAN/VAT number', 'panVat', c.panVat, 'maxlength="20"')}</div>
       <div class="two">${field('Address', 'address', c.address, 'maxlength="160"')}${field('Area / city', 'city', c.city, 'maxlength="60"')}</div>
@@ -99,9 +100,9 @@ export function platformViews({ VIEWS, paint, handle, go, pickShop, reloadShops 
           <label class="field">Plan<select name="planId">${plans.plans.filter((p) => p.active).map((p) => `<option value="${p.id}">${esc(p.name)}, ${esc(npr(p.monthly_paisa))}/month</option>`).join('')}</select></label>
           <label class="field">Billing<select name="cycle"><option value="month">Monthly</option><option value="year">Yearly (10 x monthly)</option></select></label></div>
           <label class="field">Free trial, days <span class="hint">0 bills the first period now</span><input name="trialDays" type="number" min="0" max="90" value="14"></label></fieldset>
-        <fieldset class="stack card"><legend class="small mute">Optional: the owner's login, so they can start setting up</legend><div class="two">
-          ${field('Owner login email', 'ownerEmail', '', 'type="email" maxlength="254" autocomplete="off"')}
-          ${field('Temporary password <span class="hint">10+ characters; they change it on first sign-in</span>', 'ownerPassword', '', 'minlength="10" autocomplete="off"')}</div></fieldset>` : ''}
+        <fieldset class="stack card"><legend class="small mute">The owner's login. You can send it on WhatsApp after saving</legend><div class="two">
+          ${field('Owner username or email', 'ownerEmail', '', 'maxlength="254" autocapitalize="none" autocomplete="off"')}
+          ${field('Temporary password <span class="hint">10+ characters; they change it on first sign-in</span>', 'ownerPassword', randomPassword(), 'minlength="10" autocomplete="off"')}</div></fieldset>` : ''}
       <p class="err" role="alert"></p>
       <div class="row"><button class="btn go">Save</button><button type="button" class="btn ghost" data-close>Cancel</button></div></form>`);
     const fm = $('#fClient');
@@ -110,9 +111,10 @@ export function platformViews({ VIEWS, paint, handle, go, pickShop, reloadShops 
       const d = formData(fm);
       if (isNew) { d.planId = Number(d.planId); d.trialDays = Number(d.trialDays); if (!d.ownerEmail) { delete d.ownerEmail; delete d.ownerPassword; } }
       busy(fm.querySelector('button.go'), async () => {
-        if (isNew) { const r = await api('POST', '/api/admin/clients', d); clientId = r.id; sessionStorage.setItem('client', r.id); await reloadShops(); }
+        if (isNew) { const r = await api('POST', '/api/admin/clients', d); clientId = r.id; sessionStorage.setItem('client', r.id); }
         else await api('PATCH', `/api/admin/clients/${c.id}`, d);
-        closeDialog(); toast(isNew ? 'Client added.' : 'Saved.'); go('client');
+        closeDialog(); toast(isNew ? 'Salon added.' : 'Saved.'); await reloadShops(); go('client');
+        if (d.ownerEmail) shareLogin({ name: d.ownerName || d.name, login: d.ownerEmail, password: d.ownerPassword, phone: d.phone, url: loginUrl(clientId) });
       }).catch(errOf(fm));
     });
   }
@@ -136,7 +138,7 @@ export function platformViews({ VIEWS, paint, handle, go, pickShop, reloadShops 
     ].join('') : '';
     csv.invoices = () => invoiceCsv(d.invoices, `${c.slug}-invoices.csv`);
     csv.payments = () => paymentCsv(d.payments, `${c.slug}-payments.csv`);
-    paint(`<div class="h-row"><div><p class="eyebrow"><button class="linkish" data-go="clients">Clients</button></p><h1>${esc(c.name)} ${statusTag(c.status)}</h1>
+    paint(`<div class="h-row"><div><p class="eyebrow"><button class="linkish" data-go="clients">Salons</button></p><h1>${esc(c.name)} ${statusTag(c.status)}</h1>
         <p class="small mute">/${esc(c.slug)} · joined ${esc(niceDate(c.createdAt.slice(0, 10), { year: 'numeric' }))}</p></div>
       <div class="acts"><button class="btn ghost sm" data-p="edit">Edit profile</button><button class="btn ghost sm" data-p="support">Log in as this business</button>
         ${c.status === 'archived' ? '' : `<button class="btn ghost sm" data-p="work">Work on its shop</button>`}
@@ -148,7 +150,7 @@ export function platformViews({ VIEWS, paint, handle, go, pickShop, reloadShops 
         <div class="card stack"><h2>Profile</h2><dl class="kv">
           ${kv('Type', esc(KINDS[c.kind]))}${kv('Owner', esc(c.ownerName))}${kv('Phone', esc(c.phone))}${kv('Email', esc(c.email))}${kv('Address', esc([c.address, c.city].filter(Boolean).join(', ')))}
           ${kv('PAN/VAT', esc(c.panVat))}${kv('Tags', c.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join(' '))}${kv('Salesperson', esc(c.salesperson))}
-          ${kv('Owner logins', d.owners.map((o) => `${esc(o.email)}${o.active ? '' : ' (disabled)'}`).join('<br>') || '<span class="dim">None yet: add one under Users</span>')}</dl>
+          ${kv('Website', esc(c.website))}${kv('Owner logins', d.owners.map((o) => `${esc(o.email)}${o.active ? '' : ' (disabled)'}`).join('<br>') || '<span class="dim">None yet: add one under Users</span>')}</dl>
           ${c.notes ? `<p class="small">${esc(c.notes)}</p>` : ''}</div>
         <div class="card stack"><h2>Getting started <span class="small mute">${done} of 5</span></h2>
           <div class="meter big"><i data-s="${done}" data-w="${done * 20}"></i></div>

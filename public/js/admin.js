@@ -1,4 +1,4 @@
-import { $, $$, esc, api, setCsrf, setShop, currentShop, toast, fail, openDialog, closeDialog, confirmBox, formData, busy, boot, niceDate, addDays, money, when, plural, hm, initials, rupees, toPaisa, priceOr } from './ui.js';
+import { $, $$, esc, api, setCsrf, setShop, currentShop, toast, fail, openDialog, closeDialog, confirmBox, formData, busy, boot, niceDate, addDays, money, when, plural, hm, initials, rupees, toPaisa, priceOr, randomPassword, shareLogin } from './ui.js';
 import { photoDialog, photoUrl } from './photo.js';
 import { floatField } from './fx.js';
 import { shopForm, readShopForm } from './shopform.js';
@@ -8,10 +8,12 @@ import { platformViews } from './platform.js';
 
 const ROLES = ['admin', 'owner', 'barber', 'customer'];
 const STAFF_ROLES = ['owner', 'barber'];
-let me = null, view = 'overview', shops = [];
+let me = null, view = 'clients', shops = [], staffOrigin = '';
 // The admin's chosen shop is kept apart from the one a customer last browsed on this device.
 try { setShop(localStorage.getItem('adminShop'), 'adminShop'); } catch { setShop(null, 'adminShop'); }
 const shopName = (id) => shops.find((s) => s.id === id)?.name || `Shop ${id}`;
+// Where a salon's staff sign in: its own site, or this one.
+const loginUrl = (shopId) => `${shops.find((s) => s.id === shopId)?.website || staffOrigin || location.origin}/login`;
 const V = () => $('#view');
 const paint = (html) => { V().innerHTML = `<div class="view">${html}</div>`; };
 
@@ -34,7 +36,7 @@ $('#fLogin').addEventListener('submit', async (e) => {
 // ---------- panel ----------
 const VIEWS = {};
 function go(v) {
-  if (!VIEWS[v]) v = 'overview';
+  if (!VIEWS[v]) v = 'clients';
   view = v;
   history.replaceState(null, '', '#' + v);
   for (const b of $$('#side [data-v]')) b.dataset.v === v ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
@@ -99,7 +101,7 @@ async function listUsers() {
 
 async function userDialog(u) {
   const isNew = !u;
-  u ??= { role: 'customer', active: 1, name: '', email: '', phone: '', shopId: Number(currentShop()) || shops[0]?.id };
+  u ??= { role: 'owner', active: 1, name: '', email: '', phone: '', shopId: Number(currentShop()) || shops[0]?.id };
   const barberOpts = async (shopId) => {
     const { barbers } = await api('GET', `/api/admin/barbers?shop=${shopId}`);
     return `<option value="">Create a new barber profile</option>${barbers.filter((b) => !b.removed && (!b.userId || b.userId === u.id))
@@ -107,12 +109,12 @@ async function userDialog(u) {
   };
   openDialog(`<form class="stack" id="fUser"><h2>${isNew ? 'Add user' : 'Edit user'}</h2>
     <label class="field">Name<input name="name" required maxlength="60" value="${esc(u.name)}"></label>
-    <div class="two"><label class="field">Email<input name="email" type="email" required maxlength="254" value="${esc(u.email)}"></label>
+    <div class="two"><label class="field">Username or email<input name="email" required maxlength="254" autocapitalize="none" autocomplete="off" value="${esc(u.email)}"></label>
       <label class="field">Phone<input name="phone" type="tel" maxlength="20" value="${esc(u.phone)}"></label></div>
     <label class="field">Role<select name="role">${ROLES.map((r) => `<option ${r === u.role ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
     <label class="field" id="shopField">Shop <span class="hint">owners and barbers only see this shop</span><select name="shopId">${shops.map((s) => `<option value="${s.id}" ${s.id === u.shopId ? 'selected' : ''}>${esc(s.name)}${s.active ? '' : ' (closed)'}</option>`).join('')}</select></label>
     <label class="field" id="barberPick">Barber profile<select name="barberId">${await barberOpts(u.shopId)}</select></label>
-    ${isNew ? `<label class="field">Temporary password <span class="hint">10+ characters, letters and numbers. They must change it on first sign-in.</span><input name="password" type="text" required minlength="10" autocomplete="off"></label>`
+    ${isNew ? `<label class="field">Temporary password <span class="hint">10+ characters, letters and numbers. They must change it on first sign-in.</span><input name="password" type="text" required minlength="10" autocomplete="off" value="${esc(randomPassword())}"></label>`
       : `<label class="check"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> Account active</label>${u.locked ? '<label class="check"><input type="checkbox" name="unlock" checked> Unlock (clear failed sign-ins)</label>' : ''}`}
     <p class="err" role="alert"></p>
     <div class="row"><button class="btn go">Save</button><button type="button" class="btn ghost" data-close>Cancel</button>
@@ -129,6 +131,7 @@ async function userDialog(u) {
     busy(f.querySelector('button.go'), async () => {
       if (isNew) await api('POST', '/api/admin/users', d); else await api('PATCH', `/api/admin/users/${u.id}`, d);
       closeDialog(); toast('Saved.'); await listUsers();
+      if (isNew) shareLogin({ name: d.name, login: d.email, password: d.password, phone: d.phone, url: d.role === 'admin' ? location.origin : loginUrl(d.shopId) });
     }).catch((x) => { f.querySelector('.err').textContent = x.message; });
   });
   $('#uSignout')?.addEventListener('click', async () => { try { const r = await api('POST', `/api/admin/users/${u.id}/signout`); toast(`Ended ${plural(r.ended, 'session')}.`); } catch (x) { handle(x); } });
@@ -140,17 +143,16 @@ async function userDialog(u) {
 
 function pwDialog(u) {
   openDialog(`<form class="stack" id="fPw"><h2>Reset password</h2><p class="mute">For ${esc(u.name)} (${esc(u.email)}). They are signed out everywhere${u.id === me.id ? '' : ' and must choose a new password on next sign-in'}.</p>
-    <label class="field">New password<input name="password" type="text" required minlength="10" autocomplete="off"></label>
-    <button type="button" class="btn ghost sm" id="gen">Generate a strong one</button>
+    <label class="field">New password<input name="password" type="text" required minlength="10" autocomplete="off" value="${esc(randomPassword())}"></label>
     <p class="err" role="alert"></p><div class="row"><button class="btn go">Reset</button><button type="button" class="btn ghost" data-close>Cancel</button></div></form>`);
   const f = $('#fPw');
-  $('#gen').addEventListener('click', () => {
-    const a = new Uint8Array(12); crypto.getRandomValues(a);
-    f.elements.password.value = btoa(String.fromCharCode(...a)).replace(/[+/=]/g, '') + '9k';
-  });
   f.addEventListener('submit', (e) => {
     e.preventDefault();
-    busy(f.querySelector('button.go'), async () => { await api('POST', `/api/admin/users/${u.id}/password`, formData(f)); closeDialog(); toast('Password reset. Share it with them privately.'); await listUsers(); })
+    busy(f.querySelector('button.go'), async () => {
+      const d = formData(f);
+      await api('POST', `/api/admin/users/${u.id}/password`, d); closeDialog(); toast('Password reset.'); await listUsers();
+      if (u.id !== me.id) shareLogin({ name: u.name, login: u.email, password: d.password, phone: u.phone, url: u.role === 'admin' ? location.origin : loginUrl(u.shopId) });
+    })
       .catch((x) => { f.querySelector('.err').textContent = x.message; });
   });
 }
@@ -183,8 +185,8 @@ function barberDialog(b) {
     <label class="check"><input type="checkbox" name="active" ${b.active ? 'checked' : ''}> Taking bookings</label>
     ${b.login ? `<p class="small mute">Signs in as ${esc(b.login)}. Reset their password under Users.</p>`
       : `<fieldset class="stack card"><legend class="small mute">Optional: a login so they see their own day and get booking alerts</legend>
-        <label class="field">Login email<input name="email" type="email" maxlength="254" autocomplete="off"></label>
-        <label class="field">Temporary password <span class="hint">10+ characters, letters and numbers. They change it on first sign-in.</span><input name="password" type="text" minlength="10" maxlength="200" autocomplete="off"></label></fieldset>`}
+        <label class="field">Username or email<input name="email" maxlength="254" autocapitalize="none" autocomplete="off"></label>
+        <label class="field">Temporary password <span class="hint">10+ characters, letters and numbers. They change it on first sign-in.</span><input name="password" type="text" minlength="10" maxlength="200" autocomplete="off" value="${esc(randomPassword())}"></label></fieldset>`}
     <p class="err" role="alert"></p>
     <div class="row"><button class="btn go">Save</button><button type="button" class="btn ghost" data-close>Cancel</button></div></form>`);
   const f = $('#fBarber');
@@ -197,6 +199,7 @@ function barberDialog(b) {
       closeDialog();
       toast(!isNew && !d.active && r.upcoming ? `Saved. ${plural(r.upcoming, 'upcoming booking')} with ${d.name} still stand.` : 'Saved.');
       await VIEWS.barbers();
+      if (d.email) shareLogin({ name: d.name, login: d.email, password: d.password, url: loginUrl(Number(currentShop())) });
     }).catch((x) => { f.querySelector('.err').textContent = x.message; });
   });
 }
@@ -412,7 +415,7 @@ function pickShop(id) {
 
 // ---------- the platform: clients, invoices, finance, plans (platform.js) ----------
 async function reloadShops() { ({ shops } = await api('GET', '/api/admin/shops')); renderPicker(); }
-platformViews({ VIEWS, paint, handle, go, pickShop, reloadShops });
+platformViews({ VIEWS, paint, handle, go, loginUrl, pickShop, reloadShops });
 
 // ---------- shop ----------
 VIEWS.shop = async () => {
@@ -499,13 +502,14 @@ function forcePw() {
   if (!r.user) return showLock();
   me = r.user; setCsrf(r.csrf);
   $('#lock').hidden = true; $('#panel').hidden = false;
-  $('#adminWho').textContent = me.email;
+  $('#adminWho').textContent = me.username || me.email;
+  staffOrigin = r.staffOrigin;
   ({ shops } = await api('GET', '/api/admin/shops').catch(() => ({ shops: [] })));
   // Forget a remembered shop that no longer exists, then show the picker.
   if (!shops.some((s) => s.id === Number(currentShop()))) setShop(shops[0]?.id ?? null, 'adminShop');
   renderPicker();
   $('#logout').addEventListener('click', async () => { try { await api('POST', '/api/admin/logout'); } finally { location.reload(); } });
-  go(location.hash.slice(1) || 'overview');
+  go(location.hash.slice(1) || 'clients');
   addEventListener('hashchange', () => { const v = location.hash.slice(1); if (v && v !== view) go(v); });
   if (me.mustChange) forcePw();
 })();

@@ -86,6 +86,21 @@ export function email(v) {
   if (!EMAIL_RE.test(e)) throw bad('Enter a valid email address.');
   return e;
 }
+// What someone signs in with: an email, or a username (kept with an address that is never mailed).
+export function loginId(v) {
+  const s = str(v, 'Username or email', { max: 254 }).toLowerCase();
+  if (s.includes('@')) return { email: email(s), username: null };
+  if (!/^[a-z0-9][a-z0-9._-]{2,29}$/.test(s)) throw bad('Enter an email address, or a username of 3 to 30 letters and numbers.');
+  return { email: `${s}@invalid`, username: s };
+}
+// A site address as "https://host", or '' for none.
+export function website(v) {
+  const s = str(v, 'Website', { max: 200, required: false });
+  if (!s) return '';
+  let u;
+  try { u = new URL(/^https?:\/\//i.test(s) ? s : 'https://' + s); } catch { throw bad('Enter a website like www.example.com.'); }
+  return u.origin;
+}
 export function phone(v, required = true) {
   const p = str(v, 'Phone', { max: 20, required });
   if (p && !/^\+?[0-9][0-9\s-]{6,18}$/.test(p)) throw bad('Enter a valid phone number.');

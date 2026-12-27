@@ -52,6 +52,10 @@ The first start creates the tables (files in `migrations/`, each applied once), 
 TEST_DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres npm test
 ```
 
+## Sharing the super admin's database
+
+Set `DATABASE_URL` to the super admin's database and `SITE_SHOP=iris-salon` (Pretty Hair's short name there). This site then shows only Pretty Hair, signs in only its own staff at `/login`, and has no `/admin`. Use the same SMS and email settings as the super admin. A wrong `SITE_SHOP` stops the start.
+
 ## Go live on Railway
 
 1. In the Railway project, add a **PostgreSQL** service. Use one project environment for **staging** and one for **production**, each with its own database.

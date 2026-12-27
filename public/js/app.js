@@ -499,7 +499,7 @@ VIEWS.profile = async () => {
         <button class="btn danger">Delete my account</button></form>` : ''}
     </div>`);
   renderPushBox();
-  api('GET', '/api/push/key').then((k) => { if (k.email && $('#emailRow')) $('#emailRow').hidden = false; }).catch(() => {});
+  api('GET', '/api/push/key').then((k) => { if (k.email && !me.email.endsWith('@invalid') && $('#emailRow')) $('#emailRow').hidden = false; }).catch(() => {});
   const savePref = (k) => async (e) => { try { ({ user: me } = await api('PATCH', '/api/auth/prefs', { [k]: e.target.checked })); toast('Saved.'); } catch (x) { e.target.checked = !e.target.checked; fail(x); } };
   $('#prefEmail').addEventListener('change', savePref('emailNotes'));
   $('#prefRem')?.addEventListener('change', savePref('reminders'));
@@ -696,7 +696,7 @@ function editDialog(k, id) {
   const F = (n, l, v, a = '') => `<label class="field">${l}<input name="${n}" value="${esc(v ?? '')}" ${a}></label>`;
   const forms = {
     barbers: () => `${F('name', 'Name', x.name, 'required maxlength="40"')}${F('bio', 'Short bio', x.bio, 'maxlength="160"')}
-      ${x.user_id ? `<p class="small mute">Signs in as ${esc(x.login)}.</p>` : `<fieldset class="stack card"><legend class="small mute">Optional: give them a login to see their own day</legend>${F('email', 'Login email', '', 'type="email" maxlength="254"')}${F('password', 'Temporary password', '', 'type="text" minlength="10" maxlength="200" autocomplete="off"')}<p class="hint small">They will be asked to change it the first time they sign in.</p></fieldset>`}`,
+      ${x.user_id ? `<p class="small mute">Signs in as ${esc(x.login)}.</p>` : `<fieldset class="stack card"><legend class="small mute">Optional: give them a login to see their own day</legend>${F('email', 'Username or email', '', 'maxlength="254" autocapitalize="none" autocomplete="off"')}${F('password', 'Temporary password', '', 'type="text" minlength="10" maxlength="200" autocomplete="off"')}<p class="hint small">They will be asked to change it the first time they sign in.</p></fieldset>`}`,
     services: () => `${F('name', 'Service', x.name, 'required maxlength="60"')}${F('blurb', 'Description', x.blurb, 'maxlength="160"')}
       <div class="two">${F('mins', 'Minutes', x.mins || 30, 'type="number" min="5" max="480" step="5" required')}${F('points', 'Points earned', x.points ?? 0, 'type="number" min="0" required')}</div>
       <div class="two">${F('price', `Price (${esc(cur())})`, rupees(x.price ?? 0), 'inputmode="decimal" required')}${F('priceMax', 'Up to <span class="hint">for a price range</span>', rupees(x.price_max), 'inputmode="decimal"')}</div>
@@ -857,7 +857,7 @@ async function renderPushBox() {
     on: '<span class="tag ok">On for this device</span>',
     off: '<span class="tag">Off on this device</span>',
     denied: '<span class="tag bad">Blocked</span> <span class="small mute">Allow notifications for this site in your phone or browser settings, then reload.</span>',
-    'ios-install': '<span class="tag warn">One step first</span> <span class="small mute">On iPhone, notifications work once the app is on your Home Screen: tap Share → Add to Home Screen, then open Iris Salon from there.</span>',
+    'ios-install': '<span class="tag warn">One step first</span> <span class="small mute">On iPhone, notifications work once the app is on your Home Screen: tap Share → Add to Home Screen, then open it from there.</span>',
     unsupported: '<span class="tag">Not available</span> <span class="small mute">This browser can\'t show notifications. You will still see them under the bell.</span>',
   }[st];
   box.innerHTML = `<p class="row">${text}</p><div class="row">${st === 'off' ? '<button class="btn go" id="pushOn">Turn on notifications</button>' : ''}${st === 'on' ? '<button class="btn ghost" id="pushTest">Send me a test</button><button class="btn ghost sm" id="pushOff">Turn off</button>' : ''}</div>`;
@@ -898,7 +898,7 @@ function bell() {
   me = r.user || { role: 'guest', name: '' }; setCsrf(r.csrf);
   // Staff always work in their own shop, whatever shop this device last showed a customer.
   if (me.role !== 'customer' && me.shopId) setShop(me.shopId, 'staffShop');
-  pub = await api('GET', '/api/public/shop');
+  try { pub = await api('GET', '/api/public/shop'); } catch (e) { if (e.status === 401) return location.replace('/login'); throw e; }
   // Remember the shop actually shown, so a stale or closed one is not asked for again.
   if (['customer', 'guest'].includes(me.role)) setShop(pub.shop.slug);
   header(); tabs(); boot(); setupInstall();
@@ -907,7 +907,7 @@ function bell() {
   addEventListener('hashchange', route);
   route();
   // A support session from the platform admin: say so on every screen, and leave the owner's password alone.
-  if (me.support) document.body.insertAdjacentHTML('afterbegin', '<p class="notice center" role="status">Support session: BookFlow staff signed in as this business. Every change is logged.</p>');
+  if (me.support) document.body.insertAdjacentHTML('afterbegin', '<p class="notice center" role="status">Support session: platform staff signed in as this business. Every change is logged.</p>');
   else if (me.mustChange) forcePassword();
   live();
   // Keep "passed" times honest when the page stays open.

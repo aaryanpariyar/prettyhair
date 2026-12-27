@@ -34,7 +34,8 @@ export function segments(text) {
 }
 
 export function render(template, vars) {
-  return String(template)
+  // With no link to give, the sentence that offers it goes too.
+  return (vars.link === '' ? String(template).replace(/[^.!?।]*\{link\}/g, '') : String(template))
     .replace(/ ?\{(\w+)\}/g, (m, k) => (vars[k] == null || vars[k] === '' ? '' : m.startsWith(' ') ? ' ' + vars[k] : String(vars[k])))
     .replace(/\s+([.,!?।])/g, '$1').trim().slice(0, 612);
 }
@@ -58,7 +59,7 @@ const testProvider = { name: 'test', async send() { return ''; } };
 
 export function createSms({ db, env = process.env, echo = false }) {
   const q = (sql) => db.prepare(sql);
-  const provider = env.SPARROW_TOKEN ? sparrow(env.SPARROW_TOKEN, env.SMS_FROM || 'BookFlow') : testProvider;
+  const provider = env.SPARROW_TOKEN ? sparrow(env.SPARROW_TOKEN, env.SMS_FROM || 'SalonAdmin') : testProvider;
   const outbox = []; // test mode only: the last texts, newest last
 
   // Wording for one kind of text in one language: the shop's, the platform's, or the built-in one.

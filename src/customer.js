@@ -23,12 +23,13 @@ export const spanOf = (step, svcs) => { const l = pieces(step, svcs, 0).at(-1); 
 export function registerCustomer(app, d) {
   const { router: r, sessions } = app;
   const {
-    q, db, tx, rate, audit, ctxShop, shopOf, forStaff, activeBarber, openService, checkTime, claimSlots, freeStarts, minutesUntil,
+    q, db, tx, rate, audit, ctxShop, shopOf, jobShopIds, forStaff, activeBarber, openService, checkTime, claimSlots, freeStarts, minutesUntil,
     pricing, knowCustomer, slotsChanged, freed, track, via, notifier, fire, serialBooking, publicUser, refCode, can, CUSTOMER, ADMIN,
   } = d;
   const sms = createSms({ db, echo: !app.config.production && !process.env.NODE_TEST_CONTEXT });
   app.sms = sms;
-  const site = (path) => (app.config.origin ? `https://${app.config.origin}` : '') + path;
+  // The salon's own website if it has one. The super admin has no customer pages, so without one there is no link.
+  const site = (s, path) => (s.website ? s.website + path : app.config.adminOnly ? '' : (app.config.origin ? `https://${app.config.origin}` : '') + path);
   const once = async (key) => (await q('INSERT INTO notify_log (key) VALUES (?) ON CONFLICT DO NOTHING').run(key)).changes > 0;
 
   // ---------- one-time codes ----------
@@ -291,7 +292,7 @@ export function registerCustomer(app, d) {
     await fire(() => notifier.bookingEvent('created', { ...list[0], service: list.map((x) => x.service).join(' + ') }));
     await fire(() => text('confirm', list));
     await audit(ctx, ctx.user ? 'booking.created' : 'booking.guest', `#${ids.join(',')} ${date} ${hm(start)} barber ${barber.id}`);
-    return { booking: serialBooking(list[0]), bookings: list.map(serialBooking), manage: token, link: site(`/m/${token}`) };
+    return { booking: serialBooking(list[0]), bookings: list.map(serialBooking), manage: token, link: site(shop, `/m/${token}`) };
   });
 
   // ---------- a visit: its bookings, moving it, cancelling it ----------
@@ -438,7 +439,7 @@ export function registerCustomer(app, d) {
     const vars = {
       name: (u.cname || u.name).split(' ')[0], business: s.name, service: list.map((x) => x.service).join(' + '),
       staff: [...new Set(list.map((x) => x.barber_name))].join(', '), date: niceDay(b.date), time: hm(b.start_min), ref: b.ref,
-      link: kind === 'cancelled' || kind === 'birthday' ? site(`/${s.slug}`) : site(`/m/${token}`), review: s.reviewUrl, phone: s.phone,
+      link: kind === 'cancelled' || kind === 'birthday' ? site(s, `/${s.slug}`) : site(s, `/m/${token}`), review: s.reviewUrl, phone: s.phone,
     };
     return await sms.send({ shopId: s.id, to: u.cphone || u.phone, kind, vars, lang: u.lang, userId: u.id, bookingId: b.id });
   }
@@ -525,7 +526,7 @@ export function registerCustomer(app, d) {
     if (!mobile(ctx.body.phone)) throw bad('Enter a Nepali mobile number, like 98XXXXXXXX.');
     const out = await sms.send({
       shopId: s.id, to: ctx.body.phone, kind: ctx.body.kind, lang: ctx.body.lang === 'ne' ? 'ne' : 'en', userId: ctx.user.id,
-      vars: { name: 'Sita', business: s.name, service: 'Haircut', staff: 'Raju Khan', date: niceDay(shopNow(s.tz).date), time: '10:30', ref: 'ABC123', link: site(`/${s.slug}`), review: s.reviewUrl, phone: s.phone },
+      vars: { name: 'Sita', business: s.name, service: 'Haircut', staff: 'Raju Khan', date: niceDay(shopNow(s.tz).date), time: '10:30', ref: 'ABC123', link: site(s, `/${s.slug}`), review: s.reviewUrl, phone: s.phone },
     });
     await audit(ctx, 'texts.test', ctx.body.kind);
     return { status: out.status, body: out.body };
@@ -540,7 +541,7 @@ export function registerCustomer(app, d) {
       LEFT JOIN sms_log l ON l.shop_id = s.id AND l.status <> 'failed' AND to_char(l.created_at AT TIME ZONE 'Asia/Kathmandu', 'YYYY-MM') = ?
       GROUP BY s.id, s.name, s.sms_on, p.sms_included ORDER BY parts DESC, s.id`).all(month);
     return {
-      month, provider: sms.provider, sender: process.env.SMS_FROM || 'BookFlow',
+      month, provider: sms.provider, sender: process.env.SMS_FROM || 'SalonAdmin',
       templates: SMS_KINDS.flatMap((kind) => ['en', 'ne'].map((lang) => ({ kind, lang, body: platform[kind]?.[lang] || SMS_DEFAULTS[kind][lang], own: !!platform[kind]?.[lang] }))),
       clients: clients.map((c) => ({ ...c, parts: Number(c.parts), over: c.included != null && Number(c.parts) > c.included })),
     };
@@ -563,7 +564,7 @@ export function registerCustomer(app, d) {
   // Run every minute or so; each text or summary goes once (notify_log).
   app.textJobs = async (at = new Date()) => {
     let sent = 0;
-    for (const { id } of await q('SELECT id FROM shops WHERE active = 1').all()) {
+    for (const id of await jobShopIds()) {
       try {
         const s = await shopOf(id), now = shopNow(s.tz, at);
         const daytime = now.min >= 9 * 60 && now.min < 20 * 60;

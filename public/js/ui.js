@@ -35,6 +35,20 @@ export async function api(method, url, body) {
   return data;
 }
 
+export function randomPassword() {
+  const a = new Uint8Array(12); crypto.getRandomValues(a);
+  return btoa(String.fromCharCode(...a)).replace(/[+/=]/g, '') + '9k';
+}
+// A new login, shown once, with a WhatsApp message ready to send. A bare Nepali mobile number gets its country code.
+export function shareLogin({ name, login, password, phone, url }) {
+  const d = String(phone || '').replace(/\D/g, ''), to = d.length === 10 ? '977' + d : d;
+  const text = `Hello ${name}, here is your salon login.\nSign in: ${url}\nUsername: ${login}\nPassword: ${password}\nYou will choose your own password the first time you sign in.`;
+  openDialog(`<div class="in stack"><h2>Login ready</h2><p class="mute">This password is shown only now.</p>
+    <dl class="kv"><dt>Sign in at</dt><dd>${esc(url)}</dd><dt>Username</dt><dd>${esc(login)}</dd><dt>Password</dt><dd>${esc(password)}</dd></dl>
+    <div class="row"><a class="btn go" target="_blank" rel="noopener noreferrer" href="https://wa.me/${to}?text=${encodeURIComponent(text)}">Send on WhatsApp</a>
+    <button type="button" class="btn ghost" data-close>Done</button></div></div>`);
+}
+
 // ---------- formatting ----------
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 export const dowName = (d) => DOW[new Date(d + 'T00:00:00Z').getUTCDay()];

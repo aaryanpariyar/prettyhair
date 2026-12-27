@@ -1,7 +1,7 @@
 // Platform Admin: client businesses, plans, subscriptions, invoices, payments to the platform and its finance dashboard.
 // Every route here is for the platform admin only. Money is integer paisa (NPR x 100).
 import { addDays, isDate } from './time.js';
-import { HttpError, bad, str, int, bool, email, phone, newToken, sha256 } from './security.js';
+import { HttpError, bad, str, int, bool, email, phone, website, newToken, sha256 } from './security.js';
 import {
   FEATURES, platformToday, addMonths, cyclePrice, monthlyPrice, mrrMovements, insertInvoice, runBilling, settle, vatOf,
 } from './billing.js';
@@ -95,6 +95,7 @@ export async function registerPlatform(app, { q, audit, makeLogin, shopSlug, sho
       pan_vat: v('panVat', 'pan_vat', (x) => str(x, 'PAN/VAT number', { max: 20, required: false })),
       notes: v('notes', 'notes', (x) => str(x, 'Notes', { max: 2000, required: false })),
       tags: v('tags', 'tags', (x) => [...new Set((Array.isArray(x) ? x : String(x).split(',')).map((t) => str(t, 'Tag', { max: 30, required: false }).trim()).filter(Boolean))].slice(0, 10), []),
+      website: v('website', 'website', website),
       salesperson: v('salesperson', 'salesperson', (x) => str(x, 'Salesperson', { max: 60, required: false })),
     };
   };
@@ -114,10 +115,10 @@ export async function registerPlatform(app, { q, audit, makeLogin, shopSlug, sho
       // A new business starts with the first shop's hours and rules and an empty menu.
       const base = await shopOf((await activeShopIds())[0] ?? 1);
       const sid = (await q(`INSERT INTO shops (slug, name, open_min, close_min, closed_days, tz, currency, step_min, booking_days, cancel_hours, max_upcoming,
-          remind_days, ref_points, kind, owner_name, phone, email, address, city, pan_vat, notes, tags, salesperson)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(slug, name, base.open, base.close, JSON.stringify(base.closedDays),
+          remind_days, ref_points, kind, owner_name, phone, email, address, city, pan_vat, notes, tags, salesperson, website)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(slug, name, base.open, base.close, JSON.stringify(base.closedDays),
         base.tz, base.currency, base.step, base.bookingDays, base.cancelHours, base.maxUpcoming, base.remindDays, base.refPoints,
-        p.kind, p.owner_name, p.phone, p.email, p.address, p.city, p.pan_vat, p.notes, p.tags, p.salesperson)).lastInsertRowid;
+        p.kind, p.owner_name, p.phone, p.email, p.address, p.city, p.pan_vat, p.notes, p.tags, p.salesperson, p.website)).lastInsertRowid;
       await q('INSERT INTO subscriptions (shop_id, plan_id, cycle, status, trial_ends, next_invoice_on, started_on) VALUES (?, ?, ?, ?, ?, ?, ?)')
         .run(sid, planId, cycle, trialDays ? 'trial' : 'active', trialEnds, trialEnds ?? today, today);
       if (preset) await applyPreset(q, sid, preset);
@@ -142,7 +143,7 @@ export async function registerPlatform(app, { q, audit, makeLogin, shopSlug, sho
       today,
       client: {
         id: s.id, slug: s.slug, name: s.name, kind: s.kind, ownerName: s.owner_name, phone: s.phone, email: s.email, address: s.address,
-        city: s.city, panVat: s.pan_vat, notes: s.notes, tags: s.tags, salesperson: s.salesperson, status: s.status,
+        city: s.city, panVat: s.pan_vat, notes: s.notes, tags: s.tags, salesperson: s.salesperson, website: s.website, status: s.status,
         archivedAt: s.archived_at, createdAt: s.created_at,
         canRestore: !!s.archived_at && Date.parse(s.archived_at) > Date.now() - 30 * 864e5,
       },
@@ -153,7 +154,7 @@ export async function registerPlatform(app, { q, audit, makeLogin, shopSlug, sho
         cyclePrice: cyclePrice(sub, plan, today), perMonth: monthlyPrice(sub, plan, await branchAddon(), today),
         features: [...new Set([...plan.features, ...sub.unlocks])], limits: { staff: plan.max_staff, branches: plan.max_branches + sub.extra_branches, sms: plan.sms_included },
       },
-      owners: await q("SELECT id, name, email, active, last_login_at AS \"lastLogin\" FROM users WHERE shop_id = ? AND role = 'owner' ORDER BY id").all(s.id),
+      owners: await q("SELECT id, name, COALESCE(username, email) AS email, active, last_login_at AS \"lastLogin\" FROM users WHERE shop_id = ? AND role = 'owner' ORDER BY id").all(s.id),
       invoices: (await q(`${INVOICE} WHERE i.shop_id = ? ORDER BY i.id DESC`).all(s.id)).map((i) => invoiceOut(i, today)),
       payments: (await q(`${PAYMENTS} WHERE p.shop_id = ? ORDER BY p.id DESC`).all(s.id)).map(paymentOut),
     };
@@ -164,8 +165,8 @@ export async function registerPlatform(app, { q, audit, makeLogin, shopSlug, sho
     const name = ctx.body.name !== undefined ? str(ctx.body.name, 'Business name', { max: 60 }) : s.name;
     const slug = ctx.body.slug !== undefined ? await shopSlug(ctx.body.slug, name, s.id) : s.slug;
     const p = profile(ctx.body, s);
-    await q(`UPDATE shops SET name = ?, slug = ?, kind = ?, owner_name = ?, phone = ?, email = ?, address = ?, city = ?, pan_vat = ?, notes = ?, tags = ?, salesperson = ?
-      WHERE id = ?`).run(name, slug, p.kind, p.owner_name, p.phone, p.email, p.address, p.city, p.pan_vat, p.notes, p.tags, p.salesperson, s.id);
+    await q(`UPDATE shops SET name = ?, slug = ?, kind = ?, owner_name = ?, phone = ?, email = ?, address = ?, city = ?, pan_vat = ?, notes = ?, tags = ?, salesperson = ?, website = ?
+      WHERE id = ?`).run(name, slug, p.kind, p.owner_name, p.phone, p.email, p.address, p.city, p.pan_vat, p.notes, p.tags, p.salesperson, p.website, s.id);
     await audit(ctx, 'client.changed', `#${s.id} ${diff(s, { name, slug, ...p })}`);
     events.emit('shop', { shopId: s.id });
     return { ok: true };

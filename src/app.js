@@ -36,6 +36,10 @@ export function loadConfig(env = process.env) {
     // Optional: shows the shop's Google reviews on the website.
     placesKey: env.GOOGLE_PLACES_API_KEY || '',
     production,
+    // The super admin: no public pages, booking or customer accounts. Staff still sign in at /login.
+    adminOnly: env.ADMIN_ONLY === '1',
+    // A salon's own site on the shared database: the short name (slug) of the one salon it shows and signs staff in for.
+    siteShop: String(env.SITE_SHOP || '').trim(),
   };
 }
 
@@ -62,6 +66,9 @@ const HOME = { '/': 'en', '/ne': 'ne', '/ne/': 'ne' };
 const isAdminPath = (p) => p === '/admin' || p === '/admin.html' || p === '/js/admin.js' || p.startsWith('/api/admin/');
 const adminHostAllows = (p) => isAdminPath(p) || p === '/' || p === '/robots.txt' || p === '/api/health'
   || /^\/(css|js|img)\//.test(p) || /^\/[\w-]+\.(png|svg|ico)$/.test(p);
+
+// What only customers and visitors use. Off on the super admin; routes for signed-in customers need no entry, as nobody can be one there.
+const isCustomerPath = (method, p) => /^\/api\/(auth\/(register|otp)|manage)(\/|$)/.test(p) || (method === 'POST' && p === '/api/bookings');
 
 function notFound(res, pathname) {
   if (pathname.startsWith('/api/')) return sendJson(res, 404, { error: 'Not found.' });
@@ -94,10 +101,10 @@ export async function createApp(config = loadConfig()) {
       const token = parseCookies(req)[cookieName(scope)];
       if (!token || token.length > 100) return null;
       const h = sha256(token), now = Date.now(), s = SESSION[scope];
-      const row = await db.prepare(`SELECT s.*, u.id AS uid, u.role, u.name, u.email, u.phone, u.active, u.must_change_password, u.reminders, u.email_notes, u.shop_id
+      const row = await db.prepare(`SELECT s.*, u.id AS uid, u.role, u.name, u.email, u.phone, u.active, u.must_change_password, u.username, u.reminders, u.email_notes, u.shop_id
         FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.scope = ?`).get(h, scope);
       if (!row) return null;
-      if (row.expires_at < now || row.last_seen + s.idle < now || !row.active || !s.roles.includes(row.role)) {
+      if (row.expires_at < now || row.last_seen + s.idle < now || !row.active || !s.roles.includes(row.role) || (config.adminOnly && row.role === 'customer')) {
         await db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(h);
         return null;
       }
@@ -105,7 +112,7 @@ export async function createApp(config = loadConfig()) {
       const barber = row.role === 'barber' ? await db.prepare('SELECT id, shop_id FROM barbers WHERE user_id = ?').get(row.uid) : null;
       return {
         csrf: row.csrf, hash: h, impersonator: row.impersonator,
-        user: { id: row.uid, role: row.role, name: row.name, email: row.email, phone: row.phone,
+        user: { id: row.uid, role: row.role, name: row.name, email: row.email, username: row.username, phone: row.phone,
           mustChange: !!row.must_change_password, barberId: barber?.id ?? null,
           // The one shop an owner or barber may act on. A barber's shop is their chair's shop.
           shopId: barber?.shop_id ?? row.shop_id,
@@ -162,6 +169,8 @@ export async function createApp(config = loadConfig()) {
     const ip = clientIp(req);
     const onAdminHost = !!config.adminHost && requestHost(req) === config.adminHost;
 
+    // The super admin runs elsewhere, so a salon's own site has no panel at all.
+    if (config.siteShop && isAdminPath(pathname)) return notFound(res, pathname);
     if (config.adminHost) {
       const blocked = onAdminHost ? !adminHostAllows(pathname) : isAdminPath(pathname);
       if (blocked) return notFound(res, pathname);
@@ -183,7 +192,7 @@ export async function createApp(config = loadConfig()) {
     if (!pathname.startsWith('/api/')) {
       if (serveStatic(req, res, config.publicDir, pathname)) return;
       // Short links: a business's booking page (/its-name) and the link in a customer's texts (/m/<token>).
-      if (req.method === 'GET' && !onAdminHost) {
+      if (req.method === 'GET' && !onAdminHost && !config.adminOnly) {
         const m = /^\/m\/([\w-]{16,40})$/.exec(pathname);
         if (m) { res.writeHead(302, { Location: `/app#manage?t=${m[1]}`, 'Cache-Control': 'no-store' }); return res.end(); }
         const slug = /^\/([a-z0-9][a-z0-9-]{1,39})\/?$/.exec(pathname)?.[1];
@@ -199,6 +208,7 @@ export async function createApp(config = loadConfig()) {
       return;
     }
 
+    if (config.adminOnly && isCustomerPath(req.method, pathname)) return sendJson(res, 404, { error: 'Not found.' });
     const hit = router.match(req.method, pathname);
     if (!hit) return sendJson(res, 404, { error: 'Not found.' });
     if (hit.notAllowed) return sendJson(res, 405, { error: 'Method not allowed.' });
@@ -206,6 +216,9 @@ export async function createApp(config = loadConfig()) {
 
     const global = limiter.take('api:' + ip, 600, MIN);
     if (!global.ok) { res.setHeader('Retry-After', global.retryAfter); return sendJson(res, 429, { error: 'Too many requests. Slow down a little.' }); }
+
+    // Staff screens read the menu and free times from here; on the super admin nobody else may.
+    if (config.adminOnly && pathname.startsWith('/api/public/') && !(await sessions.load(req, 'app') || await sessions.load(req, 'admin'))) return sendJson(res, 401, { error: 'Please sign in.' });
 
     const mutating = req.method !== 'GET' && req.method !== 'HEAD';
     if (mutating && !sameOrigin(req, onAdminHost)) return sendJson(res, 403, { error: 'Cross-site request refused.' });

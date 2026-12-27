@@ -10,7 +10,7 @@ import { registerCustomer } from './customer.js';
 import { mapEmbed, googleReviews } from './google.js';
 import { shopNow, isDate, addDays, dow, hm, toMin, utcRange } from './time.js';
 import {
-  HttpError, bad, str, int, bool, email, phone, password,
+  HttpError, bad, str, int, bool, email, loginId, phone, password,
   hashPassword, verifyPassword, burnPasswordCheck, shortCode, newToken,
 } from './security.js';
 
@@ -50,7 +50,7 @@ export async function registerRoutes(app) {
     notice: s.notice, paused: !!s.paused, remindDays: s.remind_days, refPoints: s.ref_points,
     preset: s.preset, word: s.word, teamMode: s.team_mode, modules: s.modules, bufferMin: s.buffer_min, noticeMin: s.notice_min,
     maxPerDay: s.max_per_day, reminderHours: s.reminder_hours, leaderboard: s.leaderboard, vatBp: s.vat_bp, smsOn: s.sms_on, reviewUrl: s.review_url,
-    placeId: s.google_place_id, mapEmbed: mapEmbed(s.google_place_id),
+    placeId: s.google_place_id, mapEmbed: mapEmbed(s.google_place_id), website: s.website,
   });
   // The shop as one staff member sees it: their own working days and hours, if they have them.
   const forStaff = (s, b) => (b?.work ? {
@@ -62,8 +62,13 @@ export async function registerRoutes(app) {
     if (!s) throw notFound('Shop not found.');
     return serialShop(s);
   }
-  const activeShopIds = async () => (await q('SELECT id FROM shops WHERE active = 1 ORDER BY id').all()).map((x) => x.id);
-  const defaultShopId = async () => (await q('SELECT id FROM shops WHERE active = 1 ORDER BY id LIMIT 1').get())?.id ?? 1;
+  // SITE_SHOP pins this server to one salon. A wrong name stops the start, rather than showing someone else's salon.
+  const pinned = app.config.siteShop ? (await q('SELECT id FROM shops WHERE slug = ?').get(app.config.siteShop))?.id : null;
+  if (app.config.siteShop && !pinned) throw new Error(`SITE_SHOP=${app.config.siteShop}: no salon has that short name.`);
+  const activeShopIds = async () => (await q('SELECT id FROM shops WHERE active = 1 ORDER BY id').all()).map((x) => x.id).filter((id) => !pinned || id === pinned);
+  // Whose reminders and alerts this server sends. The super admin leaves salons with their own site to that site.
+  const jobShopIds = async () => (app.config.adminOnly ? (await q("SELECT id FROM shops WHERE active = 1 AND website = '' ORDER BY id").all()).map((x) => x.id) : await activeShopIds());
+  const defaultShopId = async () => pinned ?? (await q('SELECT id FROM shops WHERE active = 1 ORDER BY id LIMIT 1').get())?.id ?? 1;
   // A shop named by slug or id, from ?shop= or the X-Shop header the pages send.
   async function namedShop(ctx) {
     const ref = String(ctx.query.get('shop') || ctx.req.headers['x-shop'] || '').trim().slice(0, 40);
@@ -79,7 +84,7 @@ export async function registerRoutes(app) {
     if (u && STAFF.includes(u.role)) return await shopOf(u.shopId);
     const { ref, row } = await namedShop(ctx);
     if (u?.role === 'admin') { if (ref && !row) throw notFound('Shop not found.'); return await shopOf(row?.id ?? await defaultShopId()); }
-    return await shopOf(row?.active ? row.id : await defaultShopId());
+    return await shopOf(row?.active && !pinned ? row.id : await defaultShopId());
   }
   // A row from a shop-owned table, refused unless the signed-in owner or barber works at that shop. Admins may touch any shop.
   // Refusals look like "not found" so nobody can probe another shop's ids.
@@ -89,7 +94,7 @@ export async function registerRoutes(app) {
     return row;
   }
 
-  const notifier = await createNotifier({ db, config: app.config, shopOf, shopIds: activeShopIds });
+  const notifier = await createNotifier({ db, config: app.config, shopOf, shopIds: jobShopIds });
   app.notifier = notifier;
   // Notifications never fail the request that caused them. The inbox row is written before the response; push and
   // email go out in the background.
@@ -331,17 +336,18 @@ export async function registerRoutes(app) {
 
   async function login(ctx, scope) {
     rate(ctx, 'login', 10, 15 * 60_000);
-    const e = email(ctx.body.email);
+    const { email: e, username } = loginId(ctx.body.email);
     const pw = typeof ctx.body.password === 'string' ? ctx.body.password.slice(0, 200) : '';
-    const u = await q('SELECT * FROM users WHERE email = ?').get(e);
-    const fail = () => new HttpError(401, 'Email or password is incorrect.');
+    const u = username ? await q('SELECT * FROM users WHERE username = ?').get(username) : await q('SELECT * FROM users WHERE email = ?').get(e);
+    const fail = () => new HttpError(401, 'Username or password is incorrect.');
     if (!u) { await burnPasswordCheck(pw); await audit(ctx, `${scope}.login.unknown`, e); throw fail(); }
     if (u.locked_until > Date.now()) {
       await burnPasswordCheck(pw);
       throw new HttpError(423, 'Too many wrong passwords. This account is locked for a few minutes.');
     }
     const ok = await verifyPassword(pw, u.password_hash);
-    const allowed = scope === 'admin' ? u.role === 'admin' : u.role !== 'admin';
+    const allowed = scope === 'admin' ? u.role === 'admin'
+      : u.role === 'customer' ? !app.config.adminOnly : u.role !== 'admin' && (!pinned || u.shop_id === pinned);
     if (!ok || !u.active || !allowed) {
       if (!ok) {
         const n = u.failed_logins + 1;
@@ -383,7 +389,7 @@ export async function registerRoutes(app) {
       await q("UPDATE redemptions SET status = 'cancelled' WHERE customer_id = ? AND status = 'asked'").run(uid);
       await q('DELETE FROM waitlist WHERE customer_id = ?').run(uid);
       await q('UPDATE barbers SET user_id = NULL WHERE user_id = ?').run(uid);
-      await q(`UPDATE users SET name = 'Deleted user', email = ?, phone = '', active = 0, password_hash = ?, must_change_password = 0,
+      await q(`UPDATE users SET name = 'Deleted user', email = ?, username = NULL, phone = '', active = 0, password_hash = ?, must_change_password = 0,
           phone_verified = false, birthday = NULL WHERE id = ?`).run(`deleted-${uid}-${crypto.randomBytes(4).toString('hex')}@invalid`, 'disabled', uid);
       // Each business's own record of them, and the texts sent to them, keep no name, number or notes.
       await q("UPDATE customers SET name = 'Deleted customer', phone = '', birthday = NULL, notes = '', tags = '{}' WHERE user_id = ?").run(uid);
@@ -475,7 +481,7 @@ export async function registerRoutes(app) {
 
   // Open shops, for the shop picker.
   r.add('GET', '/api/public/shops', async () => ({
-    shops: await q('SELECT id, slug, name, tagline, address FROM shops WHERE active = 1 ORDER BY id').all(),
+    shops: await q('SELECT id, slug, name, tagline, address FROM shops WHERE id = ANY(?) ORDER BY id').all(await activeShopIds()),
   }));
 
   // Anyone holding a gift card can check what is left on it. Rate limited, and the code is long enough not to guess.
@@ -1093,11 +1099,11 @@ export async function registerRoutes(app) {
   });
 
   // Named QR codes for posters, cards and flyers. The page draws the code; scans show up as their own row in the funnel.
-  const publicBase = () => (app.config.origin ? `https://${app.config.origin}` : null);
+  const publicBase = (s) => s.website || (app.config.origin ? `https://${app.config.origin}` : null);
   const qrRow = (x, s) => ({ id: x.id, label: x.label, code: x.code, active: !!x.active, createdAt: x.created_at, path: `/?shop=${encodeURIComponent(s.slug)}&qr=${encodeURIComponent(x.code)}` });
   shared('GET', '/api/owner/qr', can('marketing'), '/api/admin/qr', async (ctx) => {
     const s = await ctxShop(ctx);
-    return { base: publicBase(), links: (await q('SELECT * FROM qr_links WHERE shop_id = ? ORDER BY active DESC, id DESC').all(s.id)).map((x) => qrRow(x, s)) };
+    return { base: publicBase(s), links: (await q('SELECT * FROM qr_links WHERE shop_id = ? ORDER BY active DESC, id DESC').all(s.id)).map((x) => qrRow(x, s)) };
   });
   shared('POST', '/api/owner/qr', can('marketing'), '/api/admin/qr', async (ctx) => {
     const s = await ctxShop(ctx);
@@ -1108,7 +1114,7 @@ export async function registerRoutes(app) {
     for (let i = 2; await q('SELECT 1 FROM qr_links WHERE shop_id = ? AND code = ?').get(s.id, code); i++) code = `${base.slice(0, 26)}-${i}`;
     const id = Number((await q('INSERT INTO qr_links (shop_id, label, code) VALUES (?, ?, ?)').run(s.id, label, code)).lastInsertRowid);
     await audit(ctx, 'qr.created', `${s.slug} ${code}`);
-    return { link: qrRow(await q('SELECT * FROM qr_links WHERE id = ?').get(id), s), base: publicBase() };
+    return { link: qrRow(await q('SELECT * FROM qr_links WHERE id = ?').get(id), s), base: publicBase(s) };
   });
   shared('PATCH', '/api/owner/qr/:id', can('marketing'), '/api/admin/qr/:id', async (ctx) => {
     const s = await ctxShop(ctx);
@@ -1140,7 +1146,7 @@ export async function registerRoutes(app) {
     const s = await ctxShop(ctx);
     return {
       shop: s,
-      barbers: await q(`SELECT b.*, u.email AS login FROM barbers b LEFT JOIN users u ON u.id = b.user_id WHERE b.shop_id = ? AND b.removed = 0 ORDER BY b.active DESC, b.sort, b.id`).all(s.id),
+      barbers: await q(`SELECT b.*, COALESCE(u.username, u.email) AS login FROM barbers b LEFT JOIN users u ON u.id = b.user_id WHERE b.shop_id = ? AND b.removed = 0 ORDER BY b.active DESC, b.sort, b.id`).all(s.id),
       services: await q(`SELECT sv.*, COALESCE((SELECT array_agg(ss.barber_id) FROM service_staff ss WHERE ss.service_id = sv.id), '{}') AS staff_ids
         FROM services sv WHERE sv.shop_id = ? ORDER BY sv.active DESC, sv.sort, sv.id`).all(s.id),
       rewards: await q('SELECT * FROM rewards WHERE shop_id = ? ORDER BY active DESC, cost').all(s.id),
@@ -1152,11 +1158,11 @@ export async function registerRoutes(app) {
   r.add('PUT', '/api/owner/shop', can('settings'), async (ctx) => await updateShop(ctx, ctx.user.shopId));
 
   async function makeLogin(ctx, role, name, rawEmail, rawPw, ph = '', shopId = 1) {
-    const e = email(rawEmail), pw = password(rawPw);
-    if (await q('SELECT 1 FROM users WHERE email = ?').get(e)) throw conflict('That email already has an account.');
-    const id = Number((await q('INSERT INTO users (role, name, email, phone, password_hash, must_change_password, shop_id) VALUES (?, ?, ?, ?, ?, 1, ?)')
-      .run(role, name, e, ph, await hashPassword(pw), shopId)).lastInsertRowid);
-    await audit(ctx, 'user.created', `${role} ${e} shop ${shopId}`);
+    const { email: e, username } = loginId(rawEmail), pw = password(rawPw);
+    if (await q('SELECT 1 FROM users WHERE email = ? OR username = ?').get(e, username)) throw conflict(username ? 'That username is taken.' : 'That email already has an account.');
+    const id = Number((await q('INSERT INTO users (role, name, email, username, phone, password_hash, must_change_password, shop_id) VALUES (?, ?, ?, ?, ?, ?, 1, ?)')
+      .run(role, name, e, username, ph, await hashPassword(pw), shopId)).lastInsertRowid);
+    await audit(ctx, 'user.created', `${role} ${username ?? e} shop ${shopId}`);
     return id;
   }
 
@@ -1623,7 +1629,8 @@ export async function registerRoutes(app) {
   r.add('POST', '/api/admin/logout', ADMIN, async (ctx) => { await sessions.destroy(ctx.res, ctx, 'admin'); await audit(ctx, 'admin.logout'); });
   r.add('GET', '/api/admin/me', async (ctx) => {
     const s = await sessions.load(ctx.req, 'admin');
-    return s ? { user: s.user, csrf: s.csrf } : { user: null };
+    // staffOrigin: where salon staff sign in, when the panel has its own domain.
+    return s ? { user: s.user, csrf: s.csrf, staffOrigin: app.config.adminHost && app.config.origin ? `https://${app.config.origin}` : '' } : { user: null };
   });
   r.add('POST', '/api/admin/password', ADMIN, changePassword);
 
@@ -1652,7 +1659,7 @@ export async function registerRoutes(app) {
     const role = ctx.query.get('role') || '';
     if (role && !ROLES.includes(role)) throw bad('Unknown role.');
     const like = '%' + term.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
-    const users = await q(`SELECT u.id, u.role, u.name, u.email, u.phone, u.active, u.locked_until > ? AS locked, u.must_change_password AS "mustChange",
+    const users = await q(`SELECT u.id, u.role, u.name, COALESCE(u.username, u.email) AS email, u.phone, u.active, u.locked_until > ? AS locked, u.must_change_password AS "mustChange",
         u.created_at, u.last_login_at, b.id AS "barberId", COALESCE(b.shop_id, u.shop_id) AS "shopId", sh.name AS shop,
         (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > ?) AS sessions
       FROM users u LEFT JOIN barbers b ON b.user_id = u.id LEFT JOIN shops sh ON sh.id = COALESCE(b.shop_id, u.shop_id)
@@ -1693,7 +1700,7 @@ export async function registerRoutes(app) {
   r.add('GET', '/api/admin/barbers', ADMIN, async (ctx) => {
     const s = await ctxShop(ctx), now = shopNow(s.tz);
     return {
-      barbers: await q(`SELECT b.id, b.name, b.bio, b.active, b.removed, b.sort, b.user_id AS "userId", u.email AS login, u.active AS "loginActive",
+      barbers: await q(`SELECT b.id, b.name, b.bio, b.active, b.removed, b.sort, b.user_id AS "userId", COALESCE(u.username, u.email) AS login, u.active AS "loginActive",
           (SELECT COUNT(*) FROM bookings x WHERE x.barber_id = b.id AND x.status = 'booked' AND (x.date > ? OR (x.date = ? AND x.start_min > ?))) AS upcoming,
           (SELECT COUNT(*) FROM bookings x WHERE x.barber_id = b.id AND x.status = 'completed') AS done
         FROM barbers b LEFT JOIN users u ON u.id = b.user_id WHERE b.shop_id = ? ORDER BY b.removed, b.sort, b.id`).all(now.date, now.date, now.min, s.id),
@@ -1718,13 +1725,13 @@ export async function registerRoutes(app) {
     }
     const name = b.name !== undefined ? str(b.name, 'Name', { min: 2, max: 60 }) : u.name;
     const ph = b.phone !== undefined ? phone(b.phone, false) : u.phone;
-    const em = b.email !== undefined ? email(b.email) : u.email;
-    if (em !== u.email && await q('SELECT 1 FROM users WHERE email = ? AND id != ?').get(em, u.id)) throw conflict('That email already has an account.');
+    const { email: em, username } = b.email !== undefined ? loginId(b.email) : u;
+    if (await q('SELECT 1 FROM users WHERE (email = ? OR username = ?) AND id != ?').get(em, username, u.id)) throw conflict(username ? 'That username is taken.' : 'That email already has an account.');
     // Staff work at one shop. A barber's current shop is their chair's shop.
     const curShop = (await q('SELECT shop_id FROM barbers WHERE user_id = ?').get(u.id))?.shop_id ?? u.shop_id;
     const shopId = b.shopId ? (await shopOf(int(b.shopId, 'Shop', { min: 1 }))).id : curShop;
     await tx(db, async () => {
-      await q('UPDATE users SET role = ?, active = ?, name = ?, phone = ?, email = ?, shop_id = ? WHERE id = ?').run(role, active, name, ph, em, shopId, u.id);
+      await q('UPDATE users SET role = ?, active = ?, name = ?, phone = ?, email = ?, username = ?, shop_id = ? WHERE id = ?').run(role, active, name, ph, em, username, shopId, u.id);
       if (b.unlock) await q('UPDATE users SET failed_logins = 0, locked_until = 0 WHERE id = ?').run(u.id);
       // A new role or shop means new permissions, so they sign in again.
       if (role !== u.role || !active || shopId !== curShop) await q('DELETE FROM sessions WHERE user_id = ?').run(u.id);
@@ -1783,7 +1790,7 @@ export async function registerRoutes(app) {
     const term = str(ctx.query.get('q') || '', 'Search', { max: 60, required: false });
     const like = '%' + term.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
     return {
-      audit: await q(`SELECT a.id, a.action, a.detail, a.ip, a.created_at AS at, u.email
+      audit: await q(`SELECT a.id, a.action, a.detail, a.ip, a.created_at AS at, COALESCE(u.username, u.email) AS email
         FROM audit a LEFT JOIN users u ON u.id = a.user_id
         WHERE a.action ILIKE ? ESCAPE '\\' OR a.detail ILIKE ? ESCAPE '\\' OR COALESCE(u.email, '') ILIKE ? ESCAPE '\\'
         ORDER BY a.id DESC LIMIT 300`).all(like, like, like),
@@ -1795,7 +1802,7 @@ export async function registerRoutes(app) {
 
   // ---------- shops: only the admin adds, renames, opens and closes them ----------
   r.add('GET', '/api/admin/shops', ADMIN, async () => ({
-    shops: (await q(`SELECT s.id, s.slug, s.name, s.active, s.address, s.created_at AS "createdAt",
+    shops: (await q(`SELECT s.id, s.slug, s.name, s.active, s.address, s.website, s.created_at AS "createdAt",
         (SELECT COUNT(*) FROM barbers b WHERE b.shop_id = s.id AND b.removed = 0) AS barbers,
         (SELECT COUNT(*) FROM users u WHERE u.shop_id = s.id AND u.role = 'owner' AND u.active = 1) AS owners,
         (SELECT COUNT(*) FROM bookings b WHERE b.shop_id = s.id AND b.status = 'booked') AS open
@@ -1842,7 +1849,7 @@ export async function registerRoutes(app) {
     const s = await ctxShop(ctx);
     return {
       shop: s, perms: (await q('SELECT perms FROM shops WHERE id = ?').get(s.id)).perms,
-      logins: await q("SELECT id, role, name, email, active FROM users WHERE shop_id = ? AND role IN ('manager', 'receptionist') ORDER BY active DESC, name").all(s.id),
+      logins: await q("SELECT id, role, name, COALESCE(username, email) AS email, active FROM users WHERE shop_id = ? AND role IN ('manager', 'receptionist') ORDER BY active DESC, name").all(s.id),
     };
   });
 
@@ -2236,8 +2243,8 @@ export async function registerRoutes(app) {
 
   await registerPlatform(app, { q, audit, makeLogin, shopSlug, shopOf, activeShopIds, events, rate });
   registerCustomer(app, {
-    q, db, tx, rate, audit, ctxShop, shopOf, forStaff, activeBarber, openService, checkTime, claimSlots, freeStarts, minutesUntil,
+    q, db, tx, rate, audit, ctxShop, shopOf, jobShopIds, forStaff, activeBarber, openService, checkTime, claimSlots, freeStarts, minutesUntil,
     pricing, knowCustomer, slotsChanged, freed, track, via, notifier, fire, serialBooking, publicUser, refCode, can, CUSTOMER, ADMIN,
   });
-  registerMoney(app, { q, db, tx, shared, can, OWNER, STAFF_AUTH, ctxShop, shopOf, activeShopIds, ledger, metrics, periodOf, audit, toCsv, mine, notifier, fire, MAX_MONEY });
+  registerMoney(app, { q, db, tx, shared, can, OWNER, STAFF_AUTH, ctxShop, shopOf, jobShopIds, ledger, metrics, periodOf, audit, toCsv, mine, notifier, fire, MAX_MONEY });
 }
