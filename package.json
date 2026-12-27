@@ -1,20 +1,23 @@
 {
-  "name": "salon-site",
+  "name": "pretty-hair",
+  "version": "1.0.0",
+  "description": "Pretty Hair Unisex Salon: website, booking app, staff desk and admin panel, built on BookFlow",
   "private": true,
   "type": "module",
+  "main": "server.js",
   "engines": {
-    "node": ">=22.23.4"
+    "node": ">=22.13"
   },
   "scripts": {
-    "dev": "astro dev",
-    "build": "astro build && node scripts/check.mjs",
-    "preview": "astro preview"
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test test/",
+    "copy-from-sqlite": "node scripts/sqlite-to-pg.js",
+    "create-admin": "node scripts/create-admin.js",
+    "backup": "node scripts/backup.js",
+    "icons": "node scripts/make-icons.js"
   },
   "dependencies": {
-    "@fontsource/barlow-condensed": "^5.3.1",
-    "@fontsource/mukta": "^5.3.1",
-    "@tailwindcss/vite": "^4.3.5",
-    "astro": "^7.5.3",
-    "tailwindcss": "^4.3.5"
+    "pg": "^8.23.1"
   }
 }

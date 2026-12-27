@@ -1,0 +1,20 @@
+# Caddy gets and renews HTTPS certificates by itself. Replace the domains.
+www.example.com {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:3000 {
+		# Live slot updates use a long-lived stream; do not buffer it.
+		flush_interval -1
+	}
+}
+example.com {
+	redir https://www.example.com{uri} permanent
+}
+
+# The admin panel on its own address. Needs ADMIN_HOST=admin.example.com in .env and a DNS record for it.
+admin.example.com {
+	encode zstd gzip
+	# Optional: only let the admin panel be reached from your own network or VPN.
+	# @outside not remote_ip 203.0.113.7 10.8.0.0/24
+	# respond @outside 404
+	reverse_proxy 127.0.0.1:3000
+}
