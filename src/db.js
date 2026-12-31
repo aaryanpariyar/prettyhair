@@ -12,7 +12,7 @@ export const APP_ROLE = 'bookflow_app';
 export const SHOP_TABLES = ['barbers', 'services', 'rewards', 'promos', 'bookings', 'blocks', 'busy', 'redemptions', 'points',
   'gift_cards', 'gift_moves', 'waitlist', 'events', 'qr_links', 'payments', 'subscriptions', 'invoices', 'invoice_lines', 'platform_payments',
   'service_categories', 'service_staff', 'products', 'customers', 'sales', 'sale_items', 'stock_moves',
-  'recurring_expenses', 'expenses', 'commission_rules', 'cash_closings', 'goals', 'sms_templates', 'sms_log', 'product_photos'];
+  'recurring_expenses', 'expenses', 'commission_rules', 'cash_closings', 'goals', 'sms_templates', 'sms_log', 'product_photos', 'site_photos'];
 // Shops that come from before plans existed (the SQLite copy, the demo seed) keep every feature and are not invoiced
 // until the admin sets their billing start. Their hours have been in use, so they count as set.
 export const ADOPT_SHOPS = `UPDATE shops SET hours_set = true;
@@ -35,7 +35,7 @@ const PARSERS = {
 const types = { getTypeParser: (oid, format) => PARSERS[oid] || pg.types.getTypeParser(oid, format) };
 
 // Tables without an integer id column. INSERTs into any other table return the new id, like SQLite's lastInsertRowid.
-const NO_ID = new Set(['sessions', 'kv', 'notify_log', 'schema_migrations', 'subscriptions', 'platform', 'service_staff', 'presets', 'sms_templates', 'product_photos']);
+const NO_ID = new Set(['sessions', 'kv', 'notify_log', 'schema_migrations', 'subscriptions', 'platform', 'service_staff', 'presets', 'sms_templates', 'product_photos', 'site_photos']);
 const cache = new Map();
 // SQLite-style ? placeholders become $1, $2... (never inside quoted strings).
 function toPg(sql) {

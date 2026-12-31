@@ -207,7 +207,8 @@ export async function businessPanel(box, { me, catalog, refresh }) {
       simple('Edit product', F('name', 'Name', p.name, 'required maxlength="60"') + `<div class="two">${F('price', `Price (${esc(cur)})`, rupees(p.price), 'inputmode="decimal" required')}${F('lowStock', 'Warn when down to', p.low_stock, 'type="number" min="0"')}</div><label class="check"><input type="checkbox" name="active" ${p.active ? 'checked' : ''}> For sale</label>`,
         `/api/owner/products/${p.id}`, 'PATCH', (d) => ({ ...d, price: toPaisa(d.price), lowStock: Number(d.lowStock), active: !!d.active }));
     } else if (ds.photo) {
-      photoDialog({ product: catalog.products.find((x) => x.id === Number(ds.photo)), save: '/api/owner', view: '/api/public', onDone: refresh });
+      const p = catalog.products.find((x) => x.id === Number(ds.photo));
+      photoDialog({ name: p.name, src: p.photo && photoUrl('/api/public', p), path: `/api/owner/products/${p.id}/photo`, onDone: refresh });
     } else if (ds.stock) {
       simple('Stock', `<label class="field">What happened<select name="reason"><option value="restock">A delivery came in</option><option value="adjust">I counted again (+ or −)</option></select></label>${F('delta', 'How many', '', 'type="number" required')}`,
         `/api/owner/products/${ds.stock}/stock`, 'POST', (d) => ({ reason: d.reason, delta: Number(d.delta) }));

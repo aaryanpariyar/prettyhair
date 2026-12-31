@@ -6,6 +6,23 @@ import fs from 'node:fs';
 const read = (f) => JSON.parse(fs.readFileSync(new URL(f, import.meta.url), 'utf8'));
 const site = read('./site.json'), words = read('./words.json');
 
+// What the admin panel's Website page can change, as paths into site.json. Kept per shop as { path: text }.
+export const PHOTO_SLOTS = ['hero', ...site.gallery.map((_, i) => `gallery.${i}`)];
+export const SITE_FIELDS = ['nameNe', 'addressNe', ...Object.keys(site.social).map((k) => `social.${k}`),
+  ...['promise', 'metaTitle', 'metaDescription', 'payments', ...site.why.flatMap((_, i) => [`why.${i}.title`, `why.${i}.text`]), ...PHOTO_SLOTS.map((s) => `${s}.alt`)]
+    .flatMap((p) => [`${p}.en`, `${p}.ne`])];
+export const siteDefault = (path) => path.split('.').reduce((o, k) => o?.[k], site) ?? '';
+// site.json with a shop's own wording and photos ({ slot: address }) over it.
+function siteFor(own, photos) {
+  const out = structuredClone(site);
+  const set = (path, v) => { const ks = path.split('.'), last = ks.pop(); ks.reduce((o, k) => (o[k] ??= {}), out)[last] = v; };
+  for (const [slot, src] of Object.entries(photos)) set(`${slot}.src`, src);
+  for (const path of SITE_FIELDS) if (own[path]) set(path, own[path]);
+  // Once there are gallery photos, the places still empty are left out.
+  if (out.gallery.some((p) => p.src)) out.gallery = out.gallery.filter((p) => p.src);
+  return out;
+}
+
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const json = (v) => JSON.stringify(v).replace(/</g, '\\u003c');
 const todo = (what) => `<span class="todo" lang="en">TODO: ${esc(what)}</span>`;
@@ -17,7 +34,7 @@ const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m %
 export const waNumber = (phone) => { const d = String(phone).replace(/\D/g, ''); return d.length === 10 ? '977' + d : d; };
 
 export function renderHome(data, lang, origin) {
-  const { shop } = data, ne = lang === 'ne';
+  const { shop } = data, ne = lang === 'ne', site = siteFor(data.site.text, data.site.photos);
   const num = (n) => Number(n).toLocaleString(ne ? 'ne-NP' : 'en-IN', { maximumFractionDigits: 2 });
   const time = (m) => {
     const h = Math.floor(m / 60), mm = m % 60, h12 = h % 12 || 12;
@@ -193,14 +210,14 @@ ${origin ? `<link rel="canonical" href="${esc(abs(path))}">
 <section class="sec" id="visit"><div class="wrap">
   <h2>${t('visit')}</h2>
   <div class="visit">
-    <dl>
+    <div class="facts"><dl>
       <div><dt>${t('address')}</dt><dd>${esc(address)}</dd></div>
       <div><dt>${t('hours')} <span class="state">${openNow ? t('openNow') : t('closedNow')}</span></dt>
         <dd><ul class="hours">${days.map((d, i) => `<li${i === day ? ' class="now"' : ''}><span>${d}</span><span>${shop.closedDays.includes(i) ? t('closed') : esc(hours)}</span></li>`).join('')}</ul></dd></div>
       ${shop.phone ? `<div><dt>${t('phone')}</dt><dd><a href="${esc(tel)}">${esc(shop.phone)}</a></dd></div>` : ''}
       <div><dt>${t('payment')}</dt><dd>${esc(tr(site.payments))}</dd></div>
-      <div class="row">${wa ? `<a class="btn ghost" href="${esc(wa)}">${t('whatsapp')}</a>` : ''}<a class="btn ghost" target="_blank" rel="noopener" href="${esc(maps)}">${t('directions')}</a></div>
     </dl>
+      <div class="row">${wa ? `<a class="btn ghost" href="${esc(wa)}">${t('whatsapp')}</a>` : ''}<a class="btn ghost" target="_blank" rel="noopener" href="${esc(maps)}">${t('directions')}</a></div></div>
     ${shop.mapEmbed ? `<iframe src="${esc(shop.mapEmbed)}&amp;hl=${lang}" title="${t('map')}" loading="lazy"></iframe>` : ''}
   </div>
 </div></section>

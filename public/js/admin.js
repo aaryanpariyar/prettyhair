@@ -424,6 +424,37 @@ VIEWS.shop = async () => {
   $('#fShop').addEventListener('submit', (e) => { e.preventDefault(); const f = e.target; busy(f.querySelector('button.go'), async () => { await api('PUT', '/api/admin/shop', readShopForm(f)); deskShop = null; toast('Saved.'); }).catch(handle); });
 };
 
+// ---------- website: its wording, social links and photos ----------
+let siteSlots = [];
+const slotName = (slot) => (slot === 'hero' ? 'Main' : `Gallery ${Number(slot.split('.')[1]) + 1}`);
+const SITE_LABEL = { nameNe: 'Salon name in Nepali', addressNe: 'Address in Nepali', promise: 'Line under the name', metaTitle: 'Title in Google and browser tabs', metaDescription: 'Description in Google', payments: 'Ways to pay' };
+VIEWS.website = async () => {
+  const d = await api('GET', '/api/admin/site');
+  siteSlots = d.slots;
+  const by = new Map(d.fields.map((f) => [f.path, f]));
+  const input = (path, label, more = '') => { const f = by.get(path); return `<label class="field">${label}<input name="${path}" maxlength="300" value="${esc(f.value)}" placeholder="${esc(f.standard)}" ${path === 'nameNe' || path === 'addressNe' || path.endsWith('.ne') ? 'lang="ne"' : ''} ${more}></label>`; };
+  const both = (path, label) => `<div class="two">${input(`${path}.en`, `${label} (English)`)}${input(`${path}.ne`, `${label} (Nepali)`)}</div>`;
+  const reasons = [...by.keys()].filter((p) => /^why\.\d+\.title\.en$/.test(p)).map((p) => p.split('.')[1]);
+  paint(`<div class="h-row"><h1>Website</h1></div>
+    <form class="stack" id="fSite"><p class="mute">${esc(d.shop)}. Changes show on the website at once. An empty box uses the wording shown in grey; <code>{hours}</code> becomes the opening hours. The salon's name, phone, address and hours are under Shop settings.</p>
+      <section class="card stack"><h2>Photos</h2><p class="small mute">Describe each photo for people who cannot see it.</p>
+        ${d.slots.map((s) => `<div class="item"><img class="site-thumb" alt="" ${s.src ? `src="${esc(s.src)}"` : 'hidden'}><strong class="grow">${slotName(s.slot)} photo</strong>
+          <button type="button" class="btn ghost sm" data-act="sitePhoto" data-slot="${s.slot}" aria-label="${s.own ? 'Change' : 'Add'} ${slotName(s.slot)} photo">${s.own ? 'Change' : 'Add photo'}</button></div>${both(`${s.slot}.alt`, `${slotName(s.slot)} photo description`)}`).join('')}</section>
+      <section class="card stack"><h2>Social links</h2><p class="small mute">Empty links are not shown.</p>${[...by.keys()].filter((p) => p.startsWith('social.')).map((p) => input(p, p.slice(7), 'type="url"')).join('')}</section>
+      <section class="card stack"><h2>Wording</h2><div class="two">${input('nameNe', SITE_LABEL.nameNe)}${input('addressNe', SITE_LABEL.addressNe)}</div>
+        ${['promise', 'payments', 'metaTitle', 'metaDescription'].map((p) => both(p, SITE_LABEL[p])).join('')}</section>
+      <section class="card stack"><h2>Why choose us</h2>${reasons.map((i) => both(`why.${i}.title`, `Reason ${Number(i) + 1}`) + both(`why.${i}.text`, `Reason ${Number(i) + 1} details`)).join('')}</section>
+      <div><button class="btn go">Save website</button></div></form>`);
+  $('#fSite').addEventListener('submit', (e) => { e.preventDefault(); const f = e.target; busy(f.querySelector('button.go'), async () => { await api('PUT', '/api/admin/site', formData(f)); toast('Saved.'); }).catch(handle); });
+};
+
+// After a photo changes: drawn again, keeping text typed but not saved yet.
+async function refreshSite() {
+  const typed = formData($('#fSite'));
+  await VIEWS.website();
+  for (const [k, v] of Object.entries(typed)) $('#fSite').elements[k].value = v;
+}
+
 // ---------- audit ----------
 let aq = '';
 VIEWS.audit = async () => {
@@ -480,7 +511,8 @@ V().addEventListener('click', async (e) => {
       case 'unblock': t.disabled = true; await api('DELETE', `/api/admin/blocks/${id}`); toast('Time freed.'); await VIEWS.today(); break;
       case 'cust': await openCustomer(id); break;
       case 'grant': case 'reject': t.disabled = true; await api('POST', `/api/admin/redemptions/${id}/${t.dataset.act}`); toast(t.dataset.act === 'grant' ? 'Reward confirmed.' : 'Request declined.'); await VIEWS.requests(); break;
-      case 'photo': photoDialog({ product: catalog.products.find((x) => x.id === id), save: '/api/admin', view: '/api/admin', onDone: VIEWS.menu }); break;
+      case 'photo': { const p = catalog.products.find((x) => x.id === id); photoDialog({ name: p.name, src: p.photo && photoUrl('/api/admin', p), path: `/api/admin/products/${id}/photo`, onDone: VIEWS.menu }); break; }
+      case 'sitePhoto': { const s = siteSlots.find((x) => x.slot === t.dataset.slot); photoDialog({ name: slotName(s.slot), src: s.own && s.src, path: `/api/admin/site/photos/${s.slot}`, onDone: refreshSite }); break; }
       case 'editItem': itemDialog(t.dataset.k, id || null); break;
       case 'bcancel': if (await confirmBox('Cancel this booking?', 'Let the customer know.', 'Yes, cancel', true)) { await api('POST', `/api/admin/bookings/${id}/cancel`); toast('Cancelled.'); await VIEWS.bookings(); } break;
     }

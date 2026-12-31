@@ -8,6 +8,7 @@ import { WORDS, TEAM_MODES } from './presets.js';
 import { registerMoney } from './money.js';
 import { registerCustomer } from './customer.js';
 import { mapEmbed, googleReviews } from './google.js';
+import { SITE_FIELDS, PHOTO_SLOTS, siteDefault } from './home.js';
 import { shopNow, isDate, addDays, dow, hm, toMin, utcRange } from './time.js';
 import {
   HttpError, bad, str, int, bool, email, loginId, phone, password,
@@ -469,12 +470,20 @@ export async function registerRoutes(app) {
 
   r.add('GET', '/api/public/reviews', async (ctx) => await googleReviews((await ctxShop(ctx)).placeId, app.config.placesKey));
 
-  const productPhoto = async (ctx) => {
-    const f = await q('SELECT jpeg FROM product_photos WHERE product_id = ?').get(int(ctx.params.id, 'Product', { min: 1 }));
+  // The address carries ?v=<when it changed>, so browsers may keep it.
+  const sendPhoto = (ctx, f) => {
     if (!f) throw notFound('No photo.');
-    // The address carries ?v=<when it changed>, so browsers may keep it.
     ctx.res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': f.jpeg.length, 'Cache-Control': 'public, max-age=31536000, immutable' });
     ctx.res.end(f.jpeg);
+  };
+  // A JPEG as a data: URL (the page shrinks it first).
+  const jpegOf = (photo) => {
+    const jpeg = Buffer.from(/^data:image\/jpeg;base64,([A-Za-z0-9+/]+=*)$/.exec(photo)?.[1] || '', 'base64');
+    if (jpeg.subarray(0, 3).toString('hex') !== 'ffd8ff') throw bad('Send the photo as a JPEG.');
+    return jpeg;
+  };
+  const productPhoto = async (ctx) => {
+    sendPhoto(ctx, await q('SELECT jpeg FROM product_photos WHERE product_id = ?').get(int(ctx.params.id, 'Product', { min: 1 })));
   };
   r.add('GET', '/api/public/products/:id/photo', productPhoto);
   r.add('GET', '/api/admin/products/:id/photo', { auth: 'admin' }, productPhoto); // the admin domain does not serve /api/public
@@ -1800,6 +1809,42 @@ export async function registerRoutes(app) {
   r.add('GET', '/api/admin/shop', ADMIN, async (ctx) => ({ shop: await ctxShop(ctx) }));
   r.add('PUT', '/api/admin/shop', ADMIN, async (ctx) => await updateShop(ctx, (await ctxShop(ctx)).id));
 
+  // ---------- the website's wording and photos (src/home.js) ----------
+  app.siteOf = async (shop, api) => ({
+    text: (await q('SELECT site FROM shops WHERE id = ?').get(shop.id)).site,
+    photos: Object.fromEntries((await q('SELECT slot, floor(extract(epoch FROM updated_at) * 1000) AS v FROM site_photos WHERE shop_id = ?').all(shop.id))
+      .map((p) => [p.slot, `${api}/site/photos/${p.slot}?shop=${encodeURIComponent(shop.slug)}&v=${p.v}`])),
+  });
+  const slotOf = (ctx) => { if (!PHOTO_SLOTS.includes(ctx.params.slot)) throw notFound('No photo.'); return ctx.params.slot; };
+  const sitePhoto = async (ctx) => sendPhoto(ctx, await q('SELECT jpeg FROM site_photos WHERE shop_id = ? AND slot = ?').get((await ctxShop(ctx)).id, slotOf(ctx)));
+  r.add('GET', '/api/public/site/photos/:slot', sitePhoto);
+  r.add('GET', '/api/admin/site/photos/:slot', ADMIN, sitePhoto); // the admin domain does not serve /api/public
+  r.add('GET', '/api/admin/site', ADMIN, async (ctx) => {
+    const shop = await ctxShop(ctx), { text, photos } = await app.siteOf(shop, '/api/admin');
+    return { shop: shop.name, slots: PHOTO_SLOTS.map((slot) => ({ slot, src: photos[slot] || siteDefault(`${slot}.src`) || null, own: !!photos[slot] })),
+      fields: SITE_FIELDS.map((path) => ({ path, value: text[path] || '', standard: siteDefault(path) })) };
+  });
+  // An empty field goes back to the standard wording.
+  r.add('PUT', '/api/admin/site', ADMIN, async (ctx) => {
+    const shop = await ctxShop(ctx), text = {};
+    for (const path of SITE_FIELDS) {
+      const v = str(ctx.body[path], path, { max: 300, required: false });
+      if (v && path.startsWith('social.') && !/^https:\/\/[^\s/]+\.[^\s]+$/.test(v)) throw bad('Social links must be full addresses, like https://www.instagram.com/yourname.');
+      if (v) text[path] = v;
+    }
+    await q('UPDATE shops SET site = ? WHERE id = ?').run(JSON.stringify(text), shop.id);
+    await audit(ctx, 'site.updated', `#${shop.id}`);
+    return { ok: true };
+  });
+  r.add('PUT', '/api/admin/site/photos/:slot', { ...ADMIN, maxBody: 700 * 1024 }, async (ctx) => {
+    const shop = await ctxShop(ctx), slot = slotOf(ctx), { photo } = ctx.body;
+    if (photo === '') await q('DELETE FROM site_photos WHERE shop_id = ? AND slot = ?').run(shop.id, slot);
+    else await q(`INSERT INTO site_photos (shop_id, slot, jpeg) VALUES (?, ?, ?)
+      ON CONFLICT (shop_id, slot) DO UPDATE SET jpeg = excluded.jpeg, updated_at = now()`).run(shop.id, slot, jpegOf(photo));
+    await audit(ctx, 'site.photo', `#${shop.id} ${slot} ${photo === '' ? 'removed' : 'set'}`);
+    return { ok: true };
+  });
+
   // ---------- shops: only the admin adds, renames, opens and closes them ----------
   r.add('GET', '/api/admin/shops', ADMIN, async () => ({
     shops: (await q(`SELECT s.id, s.slug, s.name, s.active, s.address, s.website, s.created_at AS "createdAt",
@@ -1979,14 +2024,13 @@ export async function registerRoutes(app) {
       b.active !== undefined ? bool(b.active) : p.active, p.id);
     return { ok: true };
   });
-  // A JPEG as a data: URL (the page shrinks it first); empty takes the photo off.
+  // Empty takes the photo off.
   shared('PUT', '/api/owner/products/:id/photo', { ...can('menu'), maxBody: 700 * 1024 }, '/api/admin/products/:id/photo', async (ctx) => {
     const p = mine(ctx, await q('SELECT * FROM products WHERE id = ?').get(int(ctx.params.id, 'Product', { min: 1 })), 'Product not found.');
     const { photo } = ctx.body;
     if (photo === '') await q('DELETE FROM product_photos WHERE product_id = ?').run(p.id);
     else {
-      const jpeg = Buffer.from(/^data:image\/jpeg;base64,([A-Za-z0-9+/]+=*)$/.exec(photo)?.[1] || '', 'base64');
-      if (jpeg.subarray(0, 3).toString('hex') !== 'ffd8ff') throw bad('Send the photo as a JPEG.');
+      const jpeg = jpegOf(photo);
       await q(`INSERT INTO product_photos (product_id, shop_id, jpeg) VALUES (?, ?, ?)
         ON CONFLICT (product_id) DO UPDATE SET jpeg = excluded.jpeg, updated_at = now()`).run(p.id, p.shop_id, jpeg);
     }

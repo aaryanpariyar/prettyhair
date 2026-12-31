@@ -183,7 +183,10 @@ export async function createApp(config = loadConfig()) {
 
     if (HOME[pathname] && (req.method === 'GET' || req.method === 'HEAD')) {
       if (!limiter.take('home:' + ip, 120, MIN).ok) { res.writeHead(429, { 'Retry-After': 60 }); return res.end('Too many requests.'); }
-      const data = await db.scope(null, () => app.publicShop({ req, query: url.searchParams, user: null }));
+      const data = await db.scope(null, async () => {
+        const d = await app.publicShop({ req, query: url.searchParams, user: null });
+        return { ...d, site: await app.siteOf(d.shop, '/api/public') };
+      });
       const html = renderHome(data, HOME[pathname], config.origin && `http${config.secure ? 's' : ''}://${config.origin}`);
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': Buffer.byteLength(html), 'Cache-Control': 'no-cache' });
       return res.end(req.method === 'HEAD' ? undefined : html);

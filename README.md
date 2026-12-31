@@ -23,7 +23,7 @@ This is a separate copy of BookFlow with its own database. Iris is not affected 
 - In production, online booking therefore starts **paused**. Confirm the menu, then turn it on in the shop settings.
 - Check the example rewards and points too.
 
-**In `src/site.json`**: photos, social links and the wording. `null` means still to do.
+**In `/admin`, under Website**: photos, social links and the wording, in English and Nepali. An empty box uses the standard wording from `src/site.json`, where `null` means still to do. The notes below are for changing those standards in the code.
 
 - Photos: put them in `public/images`, set `src` to `/images/name.webp`, and describe the photo in `alt` as `{ "en": "...", "ne": "..." }`. About 1000 px wide and under 250 KB each. Remove gallery entries you do not need.
 - Social links stay hidden until filled in.
