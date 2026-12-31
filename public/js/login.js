@@ -1,5 +1,6 @@
 import { $, $$, api, boot, formData } from './ui.js';
 import { floatField } from './fx.js';
+import { setupLang, isNepali } from './lang.js';
 import { setupInstall } from './install.js';
 import './track.js'; // keeps where the visit came from (QR code, campaign) through sign-in
 
@@ -59,7 +60,7 @@ fp.addEventListener('submit', async (e) => {
   btn.disabled = true;
   try {
     if ($('#codeRow').hidden) {
-      await api('POST', '/api/auth/otp', { phone: d.phone });
+      await api('POST', '/api/auth/otp', { phone: d.phone, lang: isNepali() ? 'ne' : 'en' });
       $('#codeRow').hidden = false; fp.elements.code.focus(); btn.textContent = 'Sign in';
       return;
     }
@@ -98,5 +99,6 @@ if (ref) {
 if (location.pathname === '/register' || ref) show(true);
 if (params.get('phone') === '1') phoneMode(true);
 setupInstall();
+setupLang();
 boot();
 floatField($('#art .fx'), { count: 18, alpha: 0.5 });

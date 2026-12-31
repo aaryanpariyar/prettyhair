@@ -38,7 +38,7 @@ body.leaving { animation: leave .35s ease-in forwards; }
 .who { margin-left: auto; display: flex; align-items: center; gap: 10px; }
 .who .nm { font-weight: 700; max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .role { font-size: 11px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; padding: 4px 10px; border-radius: 99px; background: var(--red); color: var(--on); }
-.role.customer { background: var(--teal-d); } .role.barber { background: #3730aa; } .role.admin { background: var(--gold); color: #16115e; }
+.role.customer, .role.barber { background: var(--teal-d); color: #fff; } .role.admin { background: var(--gold); color: #16115e; }
 .tabs-bar { position: sticky; top: 72px; z-index: 39; background: #16115ee6; backdrop-filter: blur(14px) saturate(1.3); border-bottom: 1px solid var(--line); }
 .top { border-bottom: 0 !important; }
 .tabs { position: relative; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; padding: 8px 0; }
@@ -375,3 +375,43 @@ details.card[open] > summary { margin-bottom: 12px; }
 .rate .small { margin-right: 6px; }
 .rate button { width: 40px; height: 40px; border: 0; background: none; color: var(--gold); font-size: 26px; line-height: 1; cursor: pointer; border-radius: 10px; }
 .rate button:hover { background: var(--panel2); }
+
+/* ---------- search button and customer home ---------- */
+.top-in .find { margin-left: auto; } .find:not([hidden]) + .who { margin-left: 0; }
+.home-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 860px) { .home-grid { grid-template-columns: minmax(0, 1fr); } }
+.home-grid .card { align-content: start; }
+.home-grid h2 { font-size: 26px; }
+.home-grid .btn { justify-self: start; }
+.big { font: 700 32px/1.1 var(--display); }
+.w-points .pts { font: 700 72px/.9 var(--display); color: var(--teal); }
+.months .b { padding: 0; border: 0; background: none; cursor: pointer; border-radius: 6px; }
+.months .b em { opacity: 1; } .months .b span { font-size: 13px; color: var(--mute); }
+.months .b:hover i, .months .b:focus-visible i { background: var(--red); }
+.w-chart .chip[aria-pressed=true] { background: var(--red); border-color: var(--red); color: var(--on); }
+.feed { list-style: none; margin: 0; padding: 0 0 0 22px; display: grid; gap: 16px; border-left: 2px solid var(--line2); }
+.feed li { position: relative; display: grid; gap: 2px; }
+.feed li::before { content: ""; position: absolute; left: -29px; top: 5px; width: 12px; height: 12px; border-radius: 50%; background: var(--teal); box-shadow: 0 0 0 4px var(--bg); }
+.feed .f-done::before { background: var(--ok); } .feed .f-off::before { background: var(--dim); } .feed .f-gift::before { background: var(--red); }
+a.chip { text-decoration: none; }
+.empty svg { color: var(--teal); }
+.cat { border: 1px solid var(--glass-line); border-radius: 18px; background: var(--glass); margin-bottom: 8px; }
+.cat summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 54px; padding: 10px 16px; font-weight: 700; cursor: pointer; }
+.cat summary::-webkit-details-marker { display: none; } .cat summary::after { content: "+"; font: 700 24px/1 var(--display); color: var(--teal); } .cat[open] summary::after { content: "–"; }
+.cat summary .small { margin-left: auto; } .cat .svcs { padding: 0 10px 10px; }
+.top-in .iconbtn, .top-in .find, .top-in .btn { flex: none; }
+.svc-opt .radio.check { min-height: 0; }
+@media (max-width: 760px) { .top-in, .who { gap: 8px; } .role { display: none; } .top-in .brand { font-size: 16px; gap: 8px; } }
+.section > h2 { margin-bottom: 12px; }
+.empty .row { justify-content: center; }
+@media (max-width: 760px) { .tabs button { flex: 1 0 auto; padding: 6px 4px; } }
+/* Signed in on a phone there is no room for the name beside four buttons: the pole stays, the name is read out. */
+@media (max-width: 480px) { .top-in:has(.who:not([hidden])) #shopName { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } }
+.langbtn:not([hidden]) + .who { margin-left: 0; }
+.auth-lang { width: min(480px, 100%); display: flex; justify-content: flex-end; }
+@media (max-width: 480px) {
+  .top-in:has(.who:not([hidden])) { gap: 5px; } .who { gap: 5px; }
+  .top-in :is(.langbtn, .iconbtn, .find) { width: 40px; height: 40px; min-height: 40px; padding: 0; }
+  .top-in .langbtn .long { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } .top-in .langbtn .short { display: inline; }
+}
+:lang(ne) :is(h1, h2, h3, .big, .brand, .auth-title) { line-height: 1.3; }

@@ -58,7 +58,7 @@ export function renderHome(data, lang, origin) {
     : `<div class="${cls} hatch">${todo(what)}</div>`);
 
   const service = (s) => `<li><a class="svc" href="${book}" data-svc="${s.id}">
-      <strong>${esc(named(s))}</strong><b class="num">${s.priceSet ? `${s.priceMax ? `${t('from')} ` : ''}${esc(money(s.price))}` : todo('price')}</b>
+      <strong>${esc(named(s))}</strong><b class="num">${s.priceSet ? `${esc(money(s.price))}${s.priceMax ? `–${num(s.priceMax / 100)}` : ''}` : todo('price')}</b>
       <span>${esc(s.blurb)}</span><span class="num">${num(s.mins)} ${t('minutes')}${s.points ? ` · +${num(s.points)} ${t('pts')}` : ''}</span></a></li>`;
   const groups = data.categories.map((c) => ({ title: named(c), items: data.services.filter((s) => s.categoryId === c.id) }));
   const loose = data.services.filter((s) => !data.categories.some((c) => c.id === s.categoryId));
@@ -95,7 +95,7 @@ export function renderHome(data, lang, origin) {
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>${esc(title)}</title>
 <meta name="description" content="${esc(description)}">
-<meta name="theme-color" content="#ffc85c">
+<meta name="theme-color" content="#16115e">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="${esc(name)}">
 <meta property="og:title" content="${esc(title)}">
@@ -119,13 +119,14 @@ ${origin ? `<link rel="canonical" href="${esc(abs(path))}">
 <script type="application/json" id="words">${json(Object.fromEntries(Object.entries(words).map(([k, v]) => [k, v[lang]])))}</script>
 <script type="module" src="/js/landing.js"></script>
 </head>
-<body class="home" data-shop="${esc(shop.slug)}">
+<body class="home glass" data-shop="${esc(shop.slug)}">
 <a class="skip" href="#main">${t('skip')}</a>
 <div class="hero" id="hero">
   <canvas class="fx" aria-hidden="true"></canvas>
   <header class="wrap head">
     <nav aria-label="${t('menu')}">${nav.map(([id, w]) => `<a href="#${id}">${t(w)}</a>`).join('')}</nav>
-    <div class="row"><a class="signin" href="/login" id="signin">${t('signIn')}</a>
+    <div class="row"><button class="find" id="find" data-find hidden aria-label="${t('find')}"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><span>${t('find')}</span><span class="kbd" aria-hidden="true">Ctrl K</span></button>
+      <a class="signin" href="/login" id="signin">${t('signIn')}</a>
       <a class="lang" href="${ne ? '/' : '/ne'}" hreflang="${ne ? 'en' : 'ne'}" lang="${ne ? 'en' : 'ne'}">${ne ? 'English' : 'नेपाली'}</a></div>
   </header>
   <main id="main" tabindex="-1" class="wrap hero-grid">
@@ -142,7 +143,7 @@ ${origin ? `<link rel="canonical" href="${esc(abs(path))}">
   </main>
 </div>
 
-<section class="sec dark" id="services"><div class="wrap">
+<section class="sec" id="services"><div class="wrap">
   <h2>${t('servicesTitle')}</h2>
   <div class="board">${groups.map((g) => `<div class="group"><h3>${esc(g.title)}</h3><ul>${g.items.map(service).join('') || `<li>${todo('add these services in the app')}</li>`}</ul></div>`).join('')}</div>
 </div></section>
@@ -168,7 +169,7 @@ ${origin ? `<link rel="canonical" href="${esc(abs(path))}">
   <ul class="gallery">${site.gallery.map((p, i) => `<li>${photo(p, `gallery photo ${i + 1}`, 'pic')}</li>`).join('')}</ul>
 </div></section>
 
-<section class="sec indigo" id="points"><div class="wrap points">
+<section class="sec" id="points"><div class="wrap points">
   <div>
     <h2>${t('pointsTitle')}</h2><p class="lead">${t('pointsText')}</p>
     <label class="field">${t('service')}<select id="calcSvc">${data.services.map((s) => `<option value="${s.points}">${esc(named(s))} (+${num(s.points)})</option>`).join('')}</select></label>
@@ -202,9 +203,9 @@ ${origin ? `<link rel="canonical" href="${esc(abs(path))}">
       <p class="err" role="alert"></p><p id="giftOut" aria-live="polite"></p><button class="btn">${t('giftCheck')}</button></form></div>
 </div></section>
 
-<section class="sec sun" id="app"><div class="wrap">
+<section class="sec tint" id="app"><div class="wrap">
   <h2>${t('app')}</h2><p class="lead">${t('appText')}</p>
-  <button class="btn solid" data-install hidden>${t('app')}</button>
+  <button class="btn go" data-install hidden>${t('app')}</button>
 </div></section>
 
 <section class="sec" id="visit"><div class="wrap">
@@ -222,7 +223,7 @@ ${origin ? `<link rel="canonical" href="${esc(abs(path))}">
   </div>
 </div></section>
 
-<footer class="foot dark"><div class="wrap">
+<footer class="foot"><div class="wrap">
   <div><p class="foot-name">${esc(name)}</p><p>${esc(address)}</p></div>
   <div><p>${esc(hours)}</p>${shop.phone ? `<p><a href="${esc(tel)}">${esc(shop.phone)}</a></p><p><a href="${esc(wa)}">${t('whatsapp')}</a></p>` : ''}</div>
   <div>${social.length ? `<p>${t('social')}</p><p class="row">${social.map(([n, url]) => `<a href="${esc(url)}">${esc(n)}</a>`).join('')}</p>` : ''}

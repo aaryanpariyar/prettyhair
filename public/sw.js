@@ -1,10 +1,11 @@
 // Service worker: makes the site installable and lets the app open offline.
 // It never caches /api (personal data, live slots) or the admin panel.
-const CACHE = 'pretty-hair-v1';
+const CACHE = 'pretty-hair-v2';
 const SHELL = [
   '/', '/ne', '/app', '/login', '/offline.html', '/manifest.webmanifest',
   '/css/base.css', '/css/home.css', '/css/app.css',
   '/js/ui.js', '/js/fx.js', '/js/landing.js', '/js/app.js', '/js/login.js', '/js/shopform.js', '/js/install.js', '/js/push.js', '/js/growth.js', '/js/pay.js', '/js/dash.js', '/js/track.js', '/js/qr.js', '/js/photo.js',
+  '/js/ask.js', '/js/palette.js', '/js/lang.js', '/js/me.js', '/js/biz.js', '/js/money.js', '/js/texts.js',
   '/img/icon.svg', '/img/icon-192.png', '/img/icon-512.png',
 ];
 

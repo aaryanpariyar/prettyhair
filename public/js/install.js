@@ -41,11 +41,11 @@ export async function install() {
   }
   const url = location.origin + '/app';
   const ios = `<div class="step-card"><h3>iPhone and iPad</h3><ol>
-      <li>Open <b>${esc(location.host)}</b> in <b>Safari</b>.</li>
+      <li>Go to <b>${esc(location.host)}</b> in <b>Safari</b>.</li>
       <li>Tap the Share button ${SHARE} at the bottom (in Chrome it's at the top right).</li>
       <li>Scroll down and tap <b>Add to Home Screen</b>, then <b>Add</b>.</li></ol></div>`;
   const android = `<div class="step-card"><h3>Android</h3><ol>
-      <li>Open <b>${esc(location.host)}</b> in <b>Chrome</b>.</li>
+      <li>Go to <b>${esc(location.host)}</b> in <b>Chrome</b>.</li>
       <li>Tap the menu ${DOTS} at the top right.</li>
       <li>Tap <b>Install app</b> (or <b>Add to Home screen</b>), then <b>Install</b>.</li></ol></div>`;
   const desktop = `<p class="mute">Open this address on your phone, then follow the steps for your phone.</p>

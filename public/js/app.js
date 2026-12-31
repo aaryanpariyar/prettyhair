@@ -9,9 +9,13 @@ import { payTag, payButtons, payDialog } from './pay.js';
 import { track, via } from './track.js';
 import { moneyView, closingDialog } from './money.js';
 import { textsPanel } from './texts.js';
+import { homeView, tour } from './me.js';
+import { setupPalette } from './palette.js';
+import { setupLang, isNepali, translate } from './lang.js';
 import { slotDialog, moveDialog, checkoutDialog, customerForm, bindCustomerForm, newCustomerDialog, businessPanel, SEGMENT_NAME, seriesNote, stageTag, word } from './biz.js';
 
 const SVG = {
+  home: '<path d="M3 11 12 3l9 8v10h-6v-6H9v6H3z"/>',
   book: '<path d="M8 16 17 3M16 16 7 3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="18" r="3"/>',
   visits: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   rewards: '<rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 14v-4M10 14v-4M14 14v-4M18 14v-4"/>',
@@ -25,7 +29,7 @@ const SVG = {
   money: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/>',
 };
 const TABS = {
-  customer: [['book', 'Book'], ['visits', 'Visits'], ['rewards', 'Rewards'], ['profile', 'Profile']],
+  customer: [['home', 'Home'], ['book', 'Book'], ['visits', 'Visits'], ['rewards', 'Rewards'], ['profile', 'Profile']],
   guest: [['book', 'Book'], ['signin', 'Sign in']],
   barber: [['desk', 'My day'], ['profile', 'Profile']],
   owner: [['desk', 'Desk'], ['customers', 'Customers'], ['money', 'Money'], ['requests', 'Rewards'], ['growth', 'Growth'], ['shop', 'Shop'], ['profile', 'Profile']],
@@ -49,7 +53,7 @@ function shopNow() {
 const minsUntil = (date, start) => { const n = shopNow(); return Math.round((Date.parse(date) - Date.parse(n.date)) / 864e5) * 1440 + start - n.min; };
 const isPast = (b) => minsUntil(b.date, b.start + b.mins) <= 0;
 const dayLabel = (d) => { const t = shopNow().date; return d === t ? 'Today' : d === addDays(t, 1) ? 'Tomorrow' : d === addDays(t, -1) ? 'Yesterday' : niceDate(d); };
-const empty = (text, cta = '') => `<div class="empty"><p>${text}</p>${cta}</div>`;
+const empty = (text, cta = '') => `<div class="empty"><svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">${SVG.book}</svg><p>${text}</p>${cta}</div>`;
 const statusTag = (b) => b.status === 'booked' && isPast(b) ? '<span class="tag warn">Awaiting shop</span>'
   : `<span class="tag ${b.status === 'completed' ? 'ok' : b.status === 'booked' ? 'teal' : b.status === 'noshow' ? 'warn' : ''}">${STATUS[b.status]}</span>`;
 
@@ -141,22 +145,22 @@ const isGuest = () => me.role === 'guest';
 VIEWS.book = async () => {
   try {
     const p = JSON.parse(sessionStorage.getItem('pick') || '{}'); sessionStorage.removeItem('pick');
-    if (p.svc) pick.svcs = [p.svc]; if (p.svcs) pick.svcs = p.svcs; if (p.barber) pick.staff = p.barber; if (p.date) pick.date = p.date;
+    if (p.svc) pick.svcs = [p.svc]; if (p.svcs) pick.svcs = p.svcs; if (p.barber) pick.staff = p.barber; if (p.date) pick.date = p.date; if (p.time != null) pick.time = p.time;
   } catch { /* ignore */ }
   const { barbers, services } = pub;
-  if (!barbers.length || !services.length) return paint(`<div class="h-row"><h1>Book</h1></div>${empty('Online booking is not open yet. Please call.')}`);
+  if (!barbers.length || !services.length) return paint(`<div class="h-row"><h1>Book</h1></div>${empty('Online booking is not open yet. Please call.', pub.shop.phone ? `<a class="btn go" href="tel:${esc(pub.shop.phone)}">Call ${esc(pub.shop.phone)}</a>` : '')}`);
   pick.svcs = pick.svcs.filter(svcOf);
   if (!pick.svcs.length) pick.svcs = [services[0].id];
   if (pick.staff !== 'any' && !barberOf(pick.staff)) pick.staff = 'any';
   const cats = [...pub.categories, { id: null, name: pub.categories.length ? 'More' : '' }].map((c) => ({ ...c, items: services.filter((s) => (s.categoryId ?? null) === c.id || (c.id === null && !pub.categories.some((k) => k.id === s.categoryId))) })).filter((c) => c.items.length);
-  const s = pub.shop;
+  const s = pub.shop, fold = cats.length > 1 && services.length > 12; // a long menu opens one group at a time
   paint(`
     <div class="h-row"><div><p class="eyebrow">${isGuest() ? esc(s.name) : `Hi ${esc(me.name.split(' ')[0])}`}</p><h1>Book a visit</h1>
-      <p class="small mute">${[s.address && `<a href="https://maps.google.com/?q=${encodeURIComponent(`${s.name}, ${s.address}`)}" target="_blank" rel="noopener">${esc(s.address)}</a>`, s.phone && `<a href="tel:${esc(s.phone)}">${esc(s.phone)}</a>`, `${hm(s.open)}–${hm(s.close)}${s.closedDays.length ? `, closed ${s.closedDays.map((d) => DOW[d]).join(', ')}` : ''}`].filter(Boolean).join(' · ')}</p></div></div>
+      <p class="small mute">${[s.address && `<a href="${mapUrl(s)}" target="_blank" rel="noopener">${esc(s.address)}</a>`, s.phone && `<a href="tel:${esc(s.phone)}">${esc(s.phone)}</a>`, `${hm(s.open)}–${hm(s.close)}${s.closedDays.length ? `, closed ${s.closedDays.map((d) => DOW[d]).join(', ')}` : ''}`].filter(Boolean).join(' · ')}</p></div></div>
     <div class="book">
       <div>
         <div class="step"><div class="step-h"><span class="step-n">1</span><h2>What</h2><span class="small mute">up to ${MAX_SVCS}</span></div>
-          ${cats.map((c) => `${c.name ? `<p class="eyebrow cat-h">${esc(c.name)}</p>` : ''}<div class="svcs">${c.items.map((x) => `<button class="svc-opt" data-act="svc" data-id="${x.id}" aria-pressed="${pick.svcs.includes(x.id)}"><span class="radio check"></span><span class="nm">${esc(x.name)}<span>${x.mins} min${x.points ? ` · earns ${x.points} points` : ''}${x.blurb ? ` · ${esc(x.blurb)}` : ''}</span></span><span class="pr">${x.priceMax ? 'from ' : ''}${esc(money(x.price, cur()))}</span></button>`).join('')}</div>`).join('')}
+          ${cats.map((c) => `${fold ? `<details class="cat" ${c.items.some((x) => pick.svcs.includes(x.id)) ? 'open' : ''}><summary>${esc(c.name)} <span class="small mute">${plural(c.items.length, 'service')}</span></summary>` : c.name ? `<p class="eyebrow cat-h">${esc(c.name)}</p>` : ''}<div class="svcs">${c.items.map((x) => `<button class="svc-opt" data-act="svc" data-id="${x.id}" aria-pressed="${pick.svcs.includes(x.id)}"><span class="radio check"></span><span class="nm">${esc(x.name)}<span>${x.mins} min${x.points ? ` · earns ${x.points} points` : ''}${x.blurb ? ` · ${esc(x.blurb)}` : ''}</span></span><span class="pr">${esc(money(x.price, cur()))}${x.priceMax ? `–${rupees(x.priceMax)}` : ''}</span></button>`).join('')}</div>${fold ? '</details>' : ''}`).join('')}
           ${pub.products?.length ? `<details class="small section"><summary>Also for sale at the counter</summary><div class="list">${pub.products.map((x) => `<div class="item"><span class="grow">${esc(x.name)}</span><span>${esc(priceOr(x.price, cur()))}</span></div>`).join('')}</div></details>` : ''}</div>
         <div class="step"><div class="step-h"><span class="step-n">2</span><h2>Who</h2></div>
           <div class="chairs" id="chairs"></div></div>
@@ -225,6 +229,7 @@ async function loadDays() {
   if (!pick.svcs.length || !$('#days')) return;
   ({ days } = await api('GET', `/api/public/availability?${availQs()}`));
   const okDay = days.find((d) => d.date === pick.date && !d.closed);
+  if (!okDay) pick.time = null;
   if (!okDay) pick.date = (days.find((d) => d.free > 0) || days.find((d) => !d.closed) || days[0]).date;
   const box = $('#days');
   if (!box) return;
@@ -374,6 +379,56 @@ function moveDialogFor(v, submit) {
   loadD().catch(fail);
 }
 
+// ======================= customer: home =======================
+VIEWS.home = async () => {
+  await loadMy();
+  homeView({ paint, root: V, pub: { ...pub, shop: { ...pub.shop, today: shopNow() } }, my, me, list: visits(my.bookings), dayLabel, isPast, find: () => palette.show() });
+  if (!me.support) tour();
+};
+
+// ======================= search box and shortcuts =======================
+let palette = null;
+const KEYS = { home: 'h', book: 'b', visits: 'v', rewards: 'r', profile: 'p' };
+// Opens booking with these choices made, also when booking is already the open screen.
+function bookWith(p) {
+  sessionStorage.setItem('pick', JSON.stringify(p));
+  if (view === 'book') { if (p.barber === undefined) pick.staff = 'any'; pick.time = null; VIEWS.book().catch(fail); } else location.hash = 'book';
+}
+// The salon's own Google listing where it has one, so nobody is sent to a place with a similar name.
+const mapUrl = (s) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${s.name}, ${s.address}`)}${s.placeId ? `&query_place_id=${encodeURIComponent(s.placeId)}` : ''}`;
+// This salon's own Nepali names for its services and groups.
+const menuNe = () => Object.fromEntries([...pub.services, ...pub.categories].filter((x) => x.nameNe).map((x) => [x.name.trim().replace(/\s+/g, ' '), x.nameNe]));
+const inLang = (s) => (isNepali() ? translate(s, menuNe()) : s);
+// Changing language reloads the page: the services, person and time already picked are picked again.
+const keepPick = () => { if (view === 'book') sessionStorage.setItem('pick', JSON.stringify({ svcs: pick.svcs, barber: pick.staff === 'any' ? undefined : pick.staff, date: pick.date, time: pick.time ?? undefined })); };
+function finder() {
+  const customer = me.role === 'customer', shopper = customer || me.role === 'guest';
+  palette = setupPalette({
+    ask: shopper, load: async () => ({ ...pub, shop: { ...pub.shop, today: shopNow() } }), book: bookWith,
+    mine: async () => {
+      if (!customer) return null;
+      const m = await loadMy(), b = visits(m.bookings).filter((x) => x.status === 'booked' && !isPast(x)).at(-1);
+      return { points: m.points.balance - m.points.reserved, next: b && { when: inLang(`${dayLabel(b.date)}, ${b.time}`), what: inLang(`${b.service} with ${b.barber}`) } };
+    },
+    items: async (data) => (await found(data)).map((x) => ({ ...x, label: shopper ? inLang(x.label) : x.label, keys: `${x.keys || ''} ${x.label}` })),
+  });
+  async function found(data) {
+    return [
+      ...tabList().map(([id, label]) => ({ label, key: shopper ? KEYS[id] : undefined, page: true, run: () => { location.hash = id; } })),
+      ...(customer ? [{ label: 'Show me around', page: true, run: () => { if (view === 'home') tour(true); else { addEventListener('hashchange', () => setTimeout(() => tour(true), 600), { once: true }); location.hash = 'home'; } } }] : []),
+      { label: 'Keyboard shortcuts', page: true, run: () => palette.help() },
+      ...(me.role !== 'guest' ? [{ label: 'Notifications', page: true, run: () => $('#bell').click() }, { label: 'Sign out', page: true, run: () => $('#logout').click() }] : []),
+      ...(shopper && data ? [
+        ...data.services.map((x) => ({ label: x.name, hint: `${x.mins} min`, keys: `${x.nameNe || ''} ${x.blurb || ''}`, run: () => bookWith({ svcs: [x.id] }) })),
+        ...data.barbers.map((x) => ({ label: x.name, hint: 'Stylist', run: () => bookWith({ barber: x.id }) })),
+        ...data.rewards.map((x) => ({ label: x.name, hint: `${x.cost} points`, keys: 'reward', run: () => { location.hash = 'rewards'; } })),
+        ...(customer ? visits((my || await loadMy()).bookings).slice(0, 40).map((x) => ({ label: `${x.service} with ${x.barber}`, hint: `${niceDate(x.date)}, ${x.time}`, keys: `visit ${x.ref} ${STATUS[x.status]}`, run: () => { location.hash = 'visits'; } })) : []),
+      ] : []),
+      ...(shopper ? [{ label: isNepali() ? 'English' : 'नेपाली', keys: 'language nepali english bhasa भाषा', page: true, run: () => $('#lang').click() }] : []),
+    ];
+  }
+}
+
 // ======================= customer: visits =======================
 async function loadMy() { my = await api('GET', '/api/my/summary'); return my; }
 
@@ -390,14 +445,14 @@ VIEWS.visits = async () => {
         <button class="btn ghost sm" data-act="ics" data-id="${b.id}">Calendar</button>
         ${elsewhere(b) ? `<a class="btn ghost sm" href="/app?shop=${encodeURIComponent(b.shopSlug)}#visits">Open ${esc(b.shop)}</a>`
           : minsUntil(b.date, b.start) >= hrs * 60 ? `<button class="btn ghost sm" data-act="move" data-id="${b.id}">Move</button><button class="btn danger sm" data-act="cancel" data-id="${b.id}">Cancel</button>` : `<span class="tag">Call to change</span>`}</div>`).join('')
-      : empty('Nothing booked yet.', '<a class="btn go" href="#book">Book a visit</a>')}</div></div>
+      : empty(old.length ? 'Nothing coming up. Time for the next one?' : 'Nothing booked yet. Your first visit starts here.', '<div class="row"><a class="btn go" href="#book">Book a visit</a><button class="btn ghost" data-act="find">Ask for a time</button></div>')}</div></div>
     ${my.waitlist.length ? `<div class="section"><h2>On the waitlist</h2><div class="list">${my.waitlist.map((w) => `
       <div class="item"><span class="grow"><strong>${esc(dayLabel(w.date))}</strong><br><span class="mute">${esc(w.service)} with ${esc(w.barber || 'anyone')}</span></span>
         ${w.notifiedAt ? `<a class="btn go sm" href="#book?${w.barberId ? `b=${w.barberId}&` : ''}s=${w.serviceId}&d=${w.date}">A time opened: book</a>` : '<span class="tag warn">Waiting</span>'}
         <button class="btn ghost sm" data-act="unwait" data-id="${w.id}">Remove</button></div>`).join('')}</div></div>` : ''}
     <div class="section"><h2>History</h2><div class="list">${old.length ? old.map((b) => `
       <div class="item"><span class="grow"><strong>${esc(b.service)}</strong><br><span class="mute">${esc(niceDate(b.date))}, ${esc(b.time)} with ${esc(b.barber)}${atShop(b)}</span>${rateRow(b, 'rate')}</span>
-        ${statusTag(b)}${b.points ? `<strong class="num">+${b.points}</strong>` : ''}${b.status !== 'booked' ? `<button class="btn ghost sm" data-act="again" data-id="${b.id}">Book again</button>` : ''}</div>`).join('') : empty('Your past visits will show here.')}</div></div>`);
+        ${statusTag(b)}${b.points ? `<strong class="num">+${b.points}</strong>` : ''}${b.status !== 'booked' ? `<button class="btn ghost sm" data-act="again" data-id="${b.id}">Book again</button>` : ''}</div>`).join('') : empty(`Past visits show here, ready to rate and repeat.${pub.rewards[0] ? ` ${pub.rewards[0].cost} points gets you ${esc(pub.rewards[0].name)}.` : ''}`)}</div></div>`);
 };
 
 // ======================= a visit by its private link (guests) =======================
@@ -414,7 +469,7 @@ VIEWS.manage = async () => {
       <p>${esc(x.service)} with ${esc(x.barber)} · ${esc(money(x.price, s.currency))}</p>
       <p class="row"><span class="mute small">Booking ref</span><span class="code">${esc(x.ref)}</span>${statusTag(x)}</p>
       ${rateRow(x, 'mrate')}
-      ${s.address ? `<p class="small"><a href="https://maps.google.com/?q=${encodeURIComponent(`${s.name}, ${s.address}`)}" target="_blank" rel="noopener">${esc(s.address)}</a></p>` : ''}
+      ${s.address ? `<p class="small"><a href="${mapUrl(s)}" target="_blank" rel="noopener">${esc(s.address)}</a></p>` : ''}
       <div class="row">${live ? '<button class="btn teal sm" data-act="mics">Add to calendar</button>' : ''}
         ${live && v.canChange ? '<button class="btn ghost sm" data-act="mmove">Move</button><button class="btn danger sm" data-act="mcancel">Cancel</button>' : ''}
         <a class="btn ghost sm" href="#book">Book ${live ? 'another' : 'again'}</a></div>
@@ -731,6 +786,7 @@ document.addEventListener('click', async (e) => {
   try {
     switch (act) {
       case 'barber': pick.staff = id === 'any' ? 'any' : Number(id); pick.time = null; $$('.chair').forEach((b) => b.setAttribute('aria-pressed', b === t)); await loadDays(); break;
+      case 'find': palette.show(); break;
       case 'svc': {
         track('service_selected');
         const n = Number(id), on = pick.svcs.includes(n);
@@ -902,8 +958,11 @@ function bell() {
   // Remember the shop actually shown, so a stale or closed one is not asked for again.
   if (['customer', 'guest'].includes(me.role)) setShop(pub.shop.slug);
   header(); tabs(); boot(); setupInstall();
+  // Customers choose English or Nepali; the staff screens are English only.
+  if (['customer', 'guest'].includes(me.role)) setupLang({ names: menuNe(), before: keepPick });
   if (me.role !== 'guest') { syncPush(); bell(); }
-  $('#logout').addEventListener('click', async () => { try { await forgetDevice(); await api('POST', '/api/auth/logout'); } finally { location.replace('/'); } });
+  finder();
+  $('#logout').addEventListener('click', async () => { try { await forgetDevice(); await api('POST', '/api/auth/logout'); } finally { location.replace($('.brand').href); } });
   addEventListener('hashchange', route);
   route();
   // A support session from the platform admin: say so on every screen, and leave the owner's password alone.

@@ -4,13 +4,16 @@ import { $, $$, esc, api, boot, setShop, reduced, finePointer, stars, hm, niceDa
 import { floatField } from './fx.js';
 import { setupInstall } from './install.js';
 import { track } from './track.js';
+import { setupPalette } from './palette.js';
+import { dateNe, digits as deva, keepLang } from './lang.js';
 
 const W = JSON.parse($('#words').textContent), ne = document.documentElement.lang === 'ne';
 const say = (k, vars = {}) => W[k].replace(/\{(\w+)\}/g, (_, x) => vars[x]);
-const num = (n) => Number(n).toLocaleString(ne ? 'ne-NP' : 'en-IN', { maximumFractionDigits: 2 });
+const digits = (s) => (ne ? deva(s) : s);
+const num = (n) => digits(Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 }));
 const money = (p) => `${W.currency} ${num(p / 100)}`;
-const dayName = (d) => (ne ? new Date(d + 'T00:00:00Z').toLocaleDateString('ne-NP', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long' }) : niceDate(d));
-const clock = (m) => (ne ? hm(m).replace(/\d/g, (d) => '०१२३४५६७८९'[d]) : hm(m));
+const dayName = (d) => (ne ? dateNe(d) : niceDate(d));
+const clock = (m) => digits(hm(m));
 
 // Booking opens on the same salon this page shows.
 setShop(document.body.dataset.shop);
@@ -161,10 +164,34 @@ function pole() {
   }, { passive: true });
 }
 
+// ---------- search box ----------
+let user = null;
+const bookWith = (p) => { try { sessionStorage.setItem('pick', JSON.stringify(p)); } catch { /* storage blocked */ } location.assign('/app#book'); };
+setupPalette({
+  load: () => api('GET', '/api/public/shop'), book: bookWith,
+  mine: async () => {
+    if (user?.role !== 'customer') return null;
+    const m = await api('GET', '/api/my/summary'), { today } = (await api('GET', '/api/public/shop')).shop;
+    const b = m.bookings.filter((x) => x.status === 'booked' && (x.date > today.date || (x.date === today.date && x.start > today.min))).at(-1);
+    return { points: m.points.balance - m.points.reserved, next: b && { when: `${dayName(b.date)}, ${clock(b.start)}`, what: `${b.service}, ${b.barber}` } };
+  },
+  items: async (data) => [
+    { label: W.book, key: 'b', page: true, run: () => bookWith({}) },
+    ...$$('.head nav a').map((a) => ({ label: a.textContent, page: true, run: () => { location.hash = a.hash; } })),
+    { label: $('#signin').textContent, page: true, run: () => $('#signin').click() },
+    ...(data ? [...data.services.map((s) => ({ label: (ne && s.nameNe) || s.name, hint: `${num(s.mins)} ${W.minutes}`, keys: `${s.name} ${s.nameNe || ''} ${s.blurb || ''}`, run: () => bookWith({ svcs: [s.id] }) })),
+      ...data.barbers.map((b) => ({ label: b.name, hint: W.team, run: () => bookWith({ barber: b.id }) })),
+      ...data.products.map((p) => ({ label: p.name, hint: W.products, run: () => { location.hash = 'products'; } }))] : []),
+  ],
+});
+
+// Booking and sign-in open in the language picked here.
+if (ne) keepLang('ne');
+$('.lang').addEventListener('click', () => keepLang(ne ? 'en' : 'ne'));
 setupInstall();
 if ($('[data-install]').hidden) $('#app').hidden = true; // already opened as the installed app
 boot();
 title(); pole();
-floatField($('.fx'), { count: innerWidth < 700 ? 8 : 18, colors: ['#ff653f', '#ffffff', '#16115e'], alpha: 0.3 });
+floatField($('.fx'), { count: innerWidth < 700 ? 8 : 18, colors: ['#ff653f', '#ffffff', '#ffc85c'], alpha: 0.3 });
 calculator(); reviews(); openings(); live();
-api('GET', '/api/auth/me').then(({ user }) => { if (user) { $('#signin').textContent = W.account; $('#signin').href = '/app'; } }, () => { /* signed out */ });
+api('GET', '/api/auth/me').then((r) => { user = r.user; if (user) { $('#signin').textContent = W.account; $('#signin').href = '/app'; } }, () => { /* signed out */ });

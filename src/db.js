@@ -188,7 +188,7 @@ async function seedShop(db) {
   if (await db.prepare('SELECT 1 FROM shops').get()) return;
   await db.tx(async () => {
     await db.prepare(`INSERT INTO shops (id, slug, name, tagline, address, phone, google_place_id, open_min, close_min, tz, currency)
-      VALUES (1, 'pretty-hair', 'Pretty Hair Unisex Salon', 'Hair, beard, colour, facials and bridal', 'Chakrapath, Kathmandu 44600', '+977 971-4093466', 'ChIJDyPKHR4Z6zkRysEOFjLm6IE', 480, 1140, 'Asia/Kathmandu', 'Rs')`).run();
+      VALUES (1, 'pretty-hair', 'Pretty Hair Unisex Salon', 'Hair, beard, colour, facials and bridal', 'Chakrapath, Kathmandu 44600', '+977 971-4093466', 'ChIJhx9RHisZ6zkRlXv_zxmtTY4', 480, 1140, 'Asia/Kathmandu', 'Rs')`).run();
     // The prices below are guesses, so a live shop takes no online bookings until its owner has checked them.
     if (process.env.NODE_ENV === 'production') await db.exec('UPDATE shops SET paused = 1 WHERE id = 1');
     await db.exec("SELECT setval(pg_get_serial_sequence('shops', 'id'), 1)");

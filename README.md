@@ -25,6 +25,10 @@ This is a separate copy of BookFlow with its own database. Iris is not affected 
 
 **In `/admin`, under Website**: photos, social links and the wording, in English and Nepali. An empty box uses the standard wording from `src/site.json`, where `null` means still to do. The notes below are for changing those standards in the code.
 
+**Search box** (Ctrl+K, `/` or the search button; `public/js/palette.js`): finds pages, services, stylists and visits, and answers plain questions ("mens haircut tomorrow after 4", "थ्रेडिङ कति हो") from the shop's own prices, hours and open times. No AI and no outside service; the wording it understands is in `public/js/ask.js`. The customer's home cards are in `public/js/me.js`.
+
+**English or Nepali**: the button at the top of the website, sign-in page and customer app. The choice is kept on the device and carries across. Website wording is in `src/words.json` and `src/site.json`, app wording in `public/js/lang.js` (a line with no Nepali there shows in English). Staff screens are English only.
+
 - Photos: put them in `public/images`, set `src` to `/images/name.webp`, and describe the photo in `alt` as `{ "en": "...", "ne": "..." }`. About 1000 px wide and under 250 KB each. Remove gallery entries you do not need.
 - Social links stay hidden until filled in.
 - `nameNe` and `addressNe` are the Nepali name and address. `{hours}` becomes the opening hours.

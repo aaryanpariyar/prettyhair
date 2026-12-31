@@ -35,7 +35,7 @@ after(async () => { await stop(app); await dropDbs(); });
 test('the shop starts with its name, two barbers, three products and its place on the map', async () => {
   const d = await shop();
   assert.equal(d.shop.name, 'Pretty Hair Unisex Salon');
-  assert.equal(d.shop.mapEmbed, 'https://maps.google.com/maps?cid=9360984928282395082&output=embed');
+  assert.equal(d.shop.mapEmbed, 'https://maps.google.com/maps?cid=10254042252967902101&output=embed');
   assert.deepEqual(d.barbers.map((b) => b.name), ['Raju Khan', 'Binod Thakur']);
   assert.deepEqual(d.products.map((p) => [p.name, p.photo]), [['Hair mask', null], ['Hair serum', null], ['Shampoo', null]]);
 });
